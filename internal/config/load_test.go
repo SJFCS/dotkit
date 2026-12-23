@@ -120,8 +120,8 @@ package_managers:
 	if rule.Permissions != "0755" {
 		t.Fatalf("permissions = %q, want 0755", rule.Permissions)
 	}
-	if want := filepath.Join(root, ".configs", "vscode"); ResolveSource(cfg, rule.Source) != want {
-		t.Fatalf("resolved source = %q, want %q", ResolveSource(cfg, rule.Source), want)
+	if want := filepath.Join(root, ".configs", "vscode"); cfg.ResolveSourcePath(rule.Source) != want {
+		t.Fatalf("resolved source = %q, want %q", cfg.ResolveSourcePath(rule.Source), want)
 	}
 }
 
@@ -255,6 +255,19 @@ func TestValidateApplicationRejectsEscapingExclude(t *testing.T) {
 	}
 }
 
+func TestValidateApplicationRejectsRemovedHookPhases(t *testing.T) {
+	app := &Application{
+		Name: "app",
+		Hooks: map[string]HookList{
+			"pre_deploy": {{Run: "echo old"}},
+		},
+	}
+	if err := ValidateApplication(app); err == nil ||
+		!strings.Contains(err.Error(), "unsupported hook phase") {
+		t.Fatalf("removed hook phase error = %v", err)
+	}
+}
+
 func TestValidatePermissions(t *testing.T) {
 	for _, valid := range []string{"", "0644", "0755", "0777"} {
 		if err := ValidatePermissions(valid); err != nil {
@@ -265,6 +278,18 @@ func TestValidatePermissions(t *testing.T) {
 		if err := ValidatePermissions(invalid); err == nil {
 			t.Errorf("ValidatePermissions(%q) succeeded, want error", invalid)
 		}
+	}
+}
+
+func TestResolveTargetPathUsesRepositoryRoot(t *testing.T) {
+	root := t.TempDir()
+	cfg := &Config{Root: root}
+	want := filepath.Join(root, "targets", "app")
+	if got := cfg.ResolveTargetPath("targets/app"); got != want {
+		t.Fatalf("target path = %q, want %q", got, want)
+	}
+	if got := cfg.ResolveSourcePath(".configs/app"); got != filepath.Join(root, ".configs", "app") {
+		t.Fatalf("source path = %q", got)
 	}
 }
 

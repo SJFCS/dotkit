@@ -8,7 +8,6 @@ import (
 
 	"dotkit/internal/config"
 	"dotkit/internal/crypto"
-	"dotkit/internal/deploy"
 	"dotkit/internal/fsutil"
 	"dotkit/internal/planner"
 	"dotkit/internal/state"
@@ -135,52 +134,32 @@ func (a *App) commandAdd(options addOptions, source string) error {
 	if !options.replace {
 		return nil
 	}
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err := state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	crypt := &crypto.Manager{
-		Settings: cfg.Encryption,
-		State:    store,
-		Root:     cfg.Root,
-		Stdout:   a.Stdout,
-		Stderr:   a.Stderr,
-	}
 	ctx := a.context()
-	if err := crypt.Recover(ctx); err != nil {
-		return err
-	}
-	engine := &deploy.Engine{
-		Config: cfg,
-		State:  store,
-		Crypto: crypt,
-		Facts:  a.hostFacts(),
-		Stdout: a.Stdout,
-		Stderr: a.Stderr,
-	}
-	owner := fmt.Sprintf("add:%s:%s", appName, targetPath)
-	mode := options.mode
-	if mode == "" {
-		mode = cfg.DefaultMode()
-	}
-	operation := planner.Operation{
-		ID:          planner.StableID(planner.Deploy, planner.RuleID(appName, 0, repoSource, targetPath, mode)),
-		Kind:        planner.Deploy,
-		Description: fmt.Sprintf("部署 %s -> %s (%s)", repoSource, targetPath, mode),
-		Host:        owner,
-		App:         appName,
-		Source:      rule.Source,
-		Target:      targetPath,
-		Rule:        planner.RuleID(appName, 0, repoSource, targetPath, mode),
-		Mode:        mode,
-		Permissions: options.permissions,
-	}
-	return engine.DeployRule(ctx, operation)
+	return a.runLockedState(ctx, cfg, lockedStateOptions{
+		recoverConfig: true,
+		stdout:        a.Stdout,
+		stderr:        a.Stderr,
+	}, func(store *state.Store, crypt *crypto.Manager) error {
+		engine := a.newDeployEngine(cfg, store, crypt, a.Stdout, a.Stderr)
+		owner := fmt.Sprintf("add:%s:%s", appName, targetPath)
+		mode := options.mode
+		if mode == "" {
+			mode = cfg.DefaultMode()
+		}
+		operation := planner.Operation{
+			ID:          planner.StableID(planner.Deploy, planner.RuleID(appName, 0, repoSource, targetPath, mode)),
+			Kind:        planner.Deploy,
+			Description: fmt.Sprintf("部署 %s -> %s (%s)", repoSource, targetPath, mode),
+			Host:        owner,
+			App:         appName,
+			Source:      rule.Source,
+			Target:      targetPath,
+			Rule:        planner.RuleID(appName, 0, repoSource, targetPath, mode),
+			Mode:        mode,
+			Permissions: options.permissions,
+		}
+		return engine.DeployRule(ctx, operation)
+	})
 }
 
 func (a *App) resolveAddConflict(strategy, repoSource string) (string, error) {

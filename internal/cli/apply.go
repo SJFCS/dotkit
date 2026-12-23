@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 
 	"dotkit/internal/config"
 	"dotkit/internal/crypto"
@@ -46,10 +45,6 @@ func (a *App) commandApply(options applyFlags) error {
 	if err != nil {
 		return err
 	}
-	plan, err := a.buildApplyPlan(cfg, store, selection, options.skipPackages, options.skipConfig)
-	if err != nil {
-		return err
-	}
 	var checkpoint *state.Checkpoint
 	if !options.skipConfig {
 		checkpoint, err = store.ReadCheckpoint()
@@ -57,12 +52,16 @@ func (a *App) commandApply(options applyFlags) error {
 			return err
 		}
 	}
+	if a.useDashboard() {
+		return a.commandApplyDashboard(ctx, cfg, store, selection, checkpoint, options)
+	}
+	plan, err := a.buildApplyPlan(ctx, cfg, store, selection, options.skipPackages, options.skipConfig)
+	if err != nil {
+		return err
+	}
 	if len(plan.Operations) == 0 && checkpoint == nil {
 		(&planner.Plan{}).Print(a.Stdout)
 		return nil
-	}
-	if a.useDashboard() {
-		return a.commandApplyDashboard(ctx, cfg, plan, checkpoint, options)
 	}
 	if checkpoint != nil {
 		fmt.Fprintf(a.Stdout, "存在待恢复检查点：%s -> %s\n", checkpoint.Operation, checkpoint.Target)
@@ -86,229 +85,162 @@ func (a *App) commandApply(options applyFlags) error {
 			return nil
 		}
 	}
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err = state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	crypt := &crypto.Manager{
-		Settings: cfg.Encryption,
-		State:    store,
-		Root:     cfg.Root,
-		Stdout:   a.Stdout,
-		Stderr:   a.Stderr,
-	}
-	if !options.skipConfig {
-		if err := crypt.Recover(ctx); err != nil {
-			return err
+	return a.runLockedState(ctx, cfg, lockedStateOptions{
+		recoverConfig: !options.skipConfig,
+		save:          true,
+		stdout:        a.Stdout,
+		stderr:        a.Stderr,
+	}, func(store *state.Store, crypt *crypto.Manager) error {
+		engine := a.newDeployEngine(cfg, store, crypt, a.Stdout, a.Stderr)
+		for _, operation := range plan.Operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := a.executeOperation(ctx, cfg, store, engine, operation); err != nil {
+				return err
+			}
 		}
-	}
-	engine := &deploy.Engine{
-		Config: cfg,
-		State:  store,
-		Crypto: crypt,
-		Facts:  a.hostFacts(),
-		Stdout: a.Stdout,
-		Stderr: a.Stderr,
-	}
-	for _, operation := range plan.Operations {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := a.executeOperation(ctx, cfg, store, engine, operation); err != nil {
-			return err
-		}
-	}
-	return store.Save()
-}
-
-type applyTaskRef struct {
-	recovery  bool
-	operation planner.Operation
+		return nil
+	})
 }
 
 func (a *App) commandApplyDashboard(
 	ctx context.Context,
 	cfg *config.Config,
-	plan *planner.Plan,
+	store *state.Store,
+	selection *hostSelection,
 	checkpoint *state.Checkpoint,
 	options applyFlags,
 ) error {
-	tasks, refs := buildPlanDashboardTasks(plan, checkpoint)
+	inventory, inspections, err := a.buildApplyDashboardInventory(
+		cfg,
+		store,
+		selection,
+		checkpoint,
+		options,
+	)
+	if err != nil {
+		return err
+	}
 	dashboardOptions := tui.DashboardOptions{
-		Title:     "执行计划",
-		Hosts:     plan.Hosts,
+		Title:     "应用状态",
+		Hosts:     []string{selection.Label},
 		Preview:   options.dryRun,
 		AutoStart: options.yes,
 		Input:     a.Stdin,
 		Output:    a.Stdout,
 	}
-	result, err := a.runDashboard(ctx, dashboardOptions, tasks, func(
+	result, err := a.runDashboard(ctx, dashboardOptions, inventory.apps, func(
 		execCtx context.Context,
 		api tui.DashboardExecAPI,
 	) error {
-		return a.executeApplyDashboardTasks(execCtx, cfg, checkpoint, options, refs, api)
+		return a.executeApplyDashboardTasks(
+			execCtx,
+			cfg,
+			selection,
+			checkpoint,
+			options,
+			inventory,
+			inspections,
+			api,
+		)
 	})
-	switch result.Status {
-	case tui.DashboardCanceled:
-		fmt.Fprintln(a.Stdout, "已取消。")
-		return nil
-	case tui.DashboardInterrupted:
-		return context.Canceled
-	case tui.DashboardFailed:
-		if err != nil {
-			return err
-		}
-		return errors.New("operation failed")
-	default:
-		return err
-	}
-}
-
-func buildPlanDashboardTasks(
-	plan *planner.Plan,
-	checkpoint *state.Checkpoint,
-) ([]tui.Task, []applyTaskRef) {
-	var tasks []tui.Task
-	var refs []applyTaskRef
-	if checkpoint != nil {
-		tasks = append(tasks, tui.Task{
-			ID:          "checkpoint",
-			App:         "主机级",
-			Group:       "检查点恢复",
-			Description: fmt.Sprintf("恢复加密检查点：%s -> %s", checkpoint.Operation, checkpoint.Target),
-			Kind:        "checkpoint",
-		})
-		refs = append(refs, applyTaskRef{recovery: true})
-	}
-	for _, group := range planner.GroupOperations(plan.Operations) {
-		for _, section := range group.Sections {
-			for _, operation := range section.Operations {
-				tasks = append(tasks, tui.Task{
-					ID:          operation.ID,
-					App:         group.App,
-					Group:       section.Name,
-					Description: operation.Description,
-					Kind:        string(operation.Kind),
-				})
-				refs = append(refs, applyTaskRef{operation: operation})
-			}
-		}
-	}
-	return tasks, refs
+	return a.dashboardResult(result, err)
 }
 
 func (a *App) executeApplyDashboardTasks(
 	ctx context.Context,
 	cfg *config.Config,
+	selection *hostSelection,
 	checkpoint *state.Checkpoint,
 	options applyFlags,
-	refs []applyTaskRef,
+	inventory *dashboardInventory,
+	inspections *applyInspections,
 	api tui.DashboardExecAPI,
 ) error {
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err := state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	recoveryIndex := -1
-	if checkpoint != nil {
-		recoveryIndex = 0
-	}
-	if !options.skipConfig {
-		if recoveryIndex >= 0 {
-			api.SetState(recoveryIndex, tui.TaskRunning)
-			writer := api.Writer(recoveryIndex)
-			crypt := &crypto.Manager{
-				Settings: cfg.Encryption,
-				State:    store,
-				Root:     cfg.Root,
-				Stdout:   writer,
-				Stderr:   writer,
-			}
-			if err := crypt.Recover(ctx); err != nil {
-				api.Flush(recoveryIndex)
-				api.SetState(recoveryIndex, tui.TaskFailed)
-				return err
-			}
-			api.Flush(recoveryIndex)
-			api.SetState(recoveryIndex, tui.TaskSuccess)
-		} else {
-			crypt := &crypto.Manager{
-				Settings: cfg.Encryption,
-				State:    store,
-				Root:     cfg.Root,
-			}
-			if err := crypt.Recover(ctx); err != nil {
+	return a.runLockedState(ctx, cfg, lockedStateOptions{save: true}, func(
+		store *state.Store,
+		crypt *crypto.Manager,
+	) error {
+		if !options.skipConfig {
+			if err := a.recoverDashboardEncryption(
+				ctx,
+				cfg,
+				store,
+				crypt,
+				checkpoint,
+				inventory.checkpointIndex,
+				api,
+			); err != nil {
 				return err
 			}
 		}
-	}
-	for index, ref := range refs {
-		if ref.recovery {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		api.SetState(index, tui.TaskRunning)
-		writer := api.Writer(index)
-		crypt := &crypto.Manager{
-			Settings: cfg.Encryption,
-			State:    store,
-			Root:     cfg.Root,
-			Stdout:   writer,
-			Stderr:   writer,
-		}
-		engine := &deploy.Engine{
-			Config: cfg,
-			State:  store,
-			Crypto: crypt,
-			Facts:  a.hostFacts(),
-			Stdout: writer,
-			Stderr: writer,
-		}
-		taskIndex := index
-		interactiveHook := func(hookCtx context.Context, prepared *hooks.PreparedCommand) error {
-			return api.RunInteractive(hookCtx, taskIndex, prepared.Cmd)
-		}
-		warning, err := a.executeOperationWithIO(
+		plan, err := a.buildApplyPlanWithInspections(
 			ctx,
 			cfg,
 			store,
-			engine,
-			ref.operation,
-			writer,
-			writer,
-			interactiveHook,
+			selection,
+			options.skipPackages,
+			options.skipConfig,
+			inspections,
 		)
-		api.Flush(index)
 		if err != nil {
-			api.SetState(index, tui.TaskFailed)
 			return err
 		}
-		if warning != "" {
-			api.SetState(index, tui.TaskWarning)
-		} else {
-			api.SetState(index, tui.TaskSuccess)
-		}
-	}
-	return store.Save()
+		return executeDashboardOperations(
+			ctx,
+			inventory,
+			plan.Operations,
+			api,
+			func(
+				operationCtx context.Context,
+				operation planner.Operation,
+				writer io.Writer,
+				interactiveHook interactiveHookFunc,
+			) error {
+				operationCrypto := a.newCryptoManager(cfg, store, writer, writer)
+				engine := a.newDeployEngine(cfg, store, operationCrypto, writer, writer)
+				_, err := a.executeOperationWithIO(
+					operationCtx,
+					cfg,
+					store,
+					engine,
+					operation,
+					writer,
+					writer,
+					interactiveHook,
+				)
+				return err
+			},
+		)
+	})
 }
 
 func (a *App) buildApplyPlan(
+	ctx context.Context,
 	cfg *config.Config,
 	store *state.Store,
 	selection *hostSelection,
 	skipPackages, skipConfig bool,
+) (*planner.Plan, error) {
+	return a.buildApplyPlanWithInspections(
+		ctx,
+		cfg,
+		store,
+		selection,
+		skipPackages,
+		skipConfig,
+		nil,
+	)
+}
+
+func (a *App) buildApplyPlanWithInspections(
+	ctx context.Context,
+	cfg *config.Config,
+	store *state.Store,
+	selection *hostSelection,
+	skipPackages, skipConfig bool,
+	inspections *applyInspections,
 ) (*planner.Plan, error) {
 	plan := &planner.Plan{Hosts: []string{selection.Label}}
 	platform := a.platform()
@@ -333,16 +265,24 @@ func (a *App) buildApplyPlan(
 				if _, err := os.Lstat(source); err != nil {
 					return nil, fmt.Errorf("config source %s for %s: %w", source, app.Name, err)
 				}
-				target = filepath.Clean(cfg.ResolveProjectPath(target))
+				target = filepath.Clean(cfg.ResolveTargetPath(target))
 				if previousSource, exists := targetSources[target]; exists && previousSource != source {
 					return nil, fmt.Errorf("target %s is claimed by both %s and %s", target, previousSource, source)
 				}
 				targetSources[target] = source
 			}
 		}
+		var appOperations []planner.Operation
 		if !skipPackages {
-			plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "pre_install", selection.Owner)...)
-			packageOps, err := a.packageInstallOperations(cfg, store, app, platform, selection.Owner)
+			packageOps, err := a.packageInstallOperations(
+				ctx,
+				cfg,
+				store,
+				app,
+				platform,
+				selection.Owner,
+				inspections,
+			)
 			if err != nil {
 				return nil, err
 			}
@@ -352,19 +292,27 @@ func (a *App) buildApplyPlan(
 					continue
 				}
 				seenPackages[key] = true
-				plan.Operations = append(plan.Operations, operation)
+				appOperations = append(appOperations, operation)
 			}
-			plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "post_install", selection.Owner)...)
 		}
 		if !skipConfig {
-			plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "pre_deploy", selection.Owner)...)
-			deployOps, err := a.deployOperations(cfg, store, app, platform, selection.Owner, registeredFiles)
+			deployOps, err := a.deployOperations(
+				cfg,
+				store,
+				app,
+				platform,
+				selection.Owner,
+				registeredFiles,
+				inspections,
+			)
 			if err != nil {
 				return nil, err
 			}
-			plan.Operations = append(plan.Operations, deployOps...)
-			plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "post_deploy", selection.Owner)...)
+			appOperations = append(appOperations, deployOps...)
 		}
+		plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "pre_install", selection.Owner)...)
+		plan.Operations = append(plan.Operations, appOperations...)
+		plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "post_install", selection.Owner)...)
 	}
 	return plan, nil
 }
@@ -375,6 +323,7 @@ func (a *App) deployOperations(
 	app *config.Application,
 	platform, owner string,
 	registeredFiles map[string]config.EncryptionFile,
+	inspections *applyInspections,
 ) ([]planner.Operation, error) {
 	var operations []planner.Operation
 	for index, rule := range app.Config {
@@ -382,30 +331,14 @@ func (a *App) deployOperations(
 		if !ok {
 			continue
 		}
-		target = filepath.Clean(cfg.ResolveProjectPath(target))
-		source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
-		mode := rule.Mode
-		if mode == "" {
-			mode = cfg.DefaultMode()
-		}
-		ruleID := planner.RuleID(app.Name, index, source, target, mode)
-		operation := planner.Operation{
-			ID:             planner.StableID(planner.Deploy, ruleID),
-			Kind:           planner.Deploy,
-			Description:    fmt.Sprintf("部署 %s -> %s (%s)", source, target, mode),
-			Host:           owner,
-			App:            app.Name,
-			Source:         rule.Source,
-			Target:         target,
-			Rule:           ruleID,
-			Mode:           mode,
-			EncryptedFiles: encryptedSourceSet(registeredFiles),
-			Excludes:       append([]string(nil), rule.Exclude...),
-			Permissions:    rule.Permissions,
-		}
-		satisfied, err := deploy.IsSatisfied(cfg, store, operation, a.hostFacts())
-		if err != nil {
-			return nil, err
+		operation := deployOperation(cfg, app, index, rule, target, owner, registeredFiles)
+		satisfied, inspected := inspections.configSatisfied(operation.Rule)
+		if !inspected {
+			var err error
+			satisfied, err = deploy.IsSatisfied(cfg, store, operation, a.hostFacts())
+			if err != nil {
+				return nil, err
+			}
 		}
 		if satisfied {
 			continue
@@ -413,6 +346,37 @@ func (a *App) deployOperations(
 		operations = append(operations, operation)
 	}
 	return operations, nil
+}
+
+func deployOperation(
+	cfg *config.Config,
+	app *config.Application,
+	index int,
+	rule config.ConfigRule,
+	target, owner string,
+	registeredFiles map[string]config.EncryptionFile,
+) planner.Operation {
+	target = filepath.Clean(cfg.ResolveTargetPath(target))
+	source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
+	mode := rule.Mode
+	if mode == "" {
+		mode = cfg.DefaultMode()
+	}
+	ruleID := planner.RuleID(app.Name, index, source, target, mode)
+	return planner.Operation{
+		ID:             planner.StableID(planner.Deploy, ruleID),
+		Kind:           planner.Deploy,
+		Description:    fmt.Sprintf("部署 %s -> %s (%s)", source, target, mode),
+		Host:           owner,
+		App:            app.Name,
+		Source:         rule.Source,
+		Target:         target,
+		Rule:           ruleID,
+		Mode:           mode,
+		EncryptedFiles: encryptedSourceSet(registeredFiles),
+		Excludes:       append([]string(nil), rule.Exclude...),
+		Permissions:    rule.Permissions,
+	}
 }
 
 func encryptedSourceSet(registered map[string]config.EncryptionFile) map[string]bool {
@@ -424,10 +388,12 @@ func encryptedSourceSet(registered map[string]config.EncryptionFile) map[string]
 }
 
 func (a *App) packageInstallOperations(
+	ctx context.Context,
 	cfg *config.Config,
 	store *state.Store,
 	app *config.Application,
 	platform, owner string,
+	inspections *applyInspections,
 ) ([]planner.Operation, error) {
 	selection, err := packages.SelectForApp(cfg, app, platform, a.PackageAPI)
 	if err != nil || selection == nil {
@@ -435,11 +401,15 @@ func (a *App) packageInstallOperations(
 	}
 	var operations []planner.Operation
 	for _, declaration := range selection.Declarations {
-		installed, err := packages.CheckInstalled(a.context(), selection, declaration)
-		if err != nil {
-			return nil, err
-		}
 		key := state.PackageKey(selection.Manager, declaration.Package)
+		installed, inspected := inspections.packageState(key)
+		if !inspected {
+			var err error
+			installed, err = packages.CheckInstalled(ctx, selection, declaration)
+			if err != nil {
+				return nil, err
+			}
+		}
 		existing := store.Data.Packages[key]
 		existingOwned := existing != nil && existing.InstalledByDotkit
 		switch installed {
@@ -447,7 +417,7 @@ func (a *App) packageInstallOperations(
 			operations = append(operations, planner.Operation{
 				ID:           planner.StableID(planner.PackageObserve, key),
 				Kind:         planner.PackageObserve,
-				Description:  fmt.Sprintf("登记已安装包引用 %s:%s", selection.Manager, declaration.Package),
+				Description:  fmt.Sprintf("记录已安装软件包 %s（%s）", declaration.Package, selection.Manager),
 				Host:         owner,
 				App:          app.Name,
 				Manager:      selection.Manager,
@@ -464,7 +434,7 @@ func (a *App) packageInstallOperations(
 			operations = append(operations, planner.Operation{
 				ID:          planner.StableID(planner.PackageInstall, key),
 				Kind:        planner.PackageInstall,
-				Description: fmt.Sprintf("安装 %s:%s", selection.Manager, declaration.Package),
+				Description: fmt.Sprintf("安装软件包 %s（%s）", declaration.Package, selection.Manager),
 				Host:        owner,
 				App:         app.Name,
 				Manager:     selection.Manager,
@@ -480,7 +450,7 @@ func (a *App) packageInstallOperations(
 			operations = append(operations, planner.Operation{
 				ID:           planner.StableID(planner.PackageInstall, key),
 				Kind:         planner.PackageInstall,
-				Description:  fmt.Sprintf("执行幂等安装 %s:%s（状态未知）", selection.Manager, declaration.Package),
+				Description:  fmt.Sprintf("执行安装软件包 %s（%s，状态未知）", declaration.Package, selection.Manager),
 				Host:         owner,
 				App:          app.Name,
 				Manager:      selection.Manager,
@@ -543,8 +513,6 @@ func (a *App) executeOperation(
 	return err
 }
 
-type interactiveHookFunc func(ctx context.Context, prepared *hooks.PreparedCommand) error
-
 func (a *App) executeOperationWithIO(
 	ctx context.Context,
 	cfg *config.Config,
@@ -559,43 +527,7 @@ func (a *App) executeOperationWithIO(
 		fmt.Fprintf(out, "→ %s\n", operation.Description)
 		return "", engine.DeployRule(ctx, operation)
 	case planner.Hook:
-		fmt.Fprintf(out, "→ %s\n", operation.Description)
-		interactive := cfg.Hooks.Defaults.Interactive
-		if operation.Hook.Interactive != nil {
-			interactive = *operation.Hook.Interactive
-		}
-		runner := hooks.Runner{
-			Root:     cfg.Root,
-			Defaults: cfg.Hooks.Defaults,
-			Stdin:    a.Stdin,
-			Stdout:   out,
-			Stderr:   errOut,
-		}
-		if interactive && interactiveHook != nil {
-			runner.Stdout = a.Stdout
-			runner.Stderr = a.Stderr
-		}
-		var err error
-		if interactive && interactiveHook != nil {
-			prepared, prepareErr := runner.Prepare(ctx, *operation.Hook)
-			if prepareErr != nil {
-				err = prepareErr
-			} else {
-				defer prepared.Close()
-				err = prepared.Err(interactiveHook(ctx, prepared))
-			}
-		} else {
-			err = runner.Run(ctx, *operation.Hook)
-		}
-		if err != nil && !operation.ContinueOnErr {
-			return "", err
-		}
-		if err != nil {
-			warning := fmt.Sprintf("警告：%v（continue_on_error 已开启）", err)
-			fmt.Fprintln(errOut, warning)
-			return warning, nil
-		}
-		return "", nil
+		return a.executeHookOperation(ctx, cfg, store, operation, out, errOut, interactiveHook)
 	case planner.PackageObserve:
 		owned := operation.Owned
 		drift := operation.DriftUnknown
@@ -619,6 +551,81 @@ func (a *App) executeOperationWithIO(
 	default:
 		return "", fmt.Errorf("unsupported plan operation %s", operation.Kind)
 	}
+}
+
+func (a *App) executeHookOperation(
+	ctx context.Context,
+	cfg *config.Config,
+	store *state.Store,
+	operation planner.Operation,
+	out, errOut io.Writer,
+	interactiveHook interactiveHookFunc,
+) (string, error) {
+	fmt.Fprintf(out, "→ %s\n", operation.Description)
+	interactive := cfg.Hooks.Defaults.Interactive
+	if operation.Hook.Interactive != nil {
+		interactive = *operation.Hook.Interactive
+	}
+	runner := hooks.Runner{
+		Root:     cfg.Root,
+		Defaults: cfg.Hooks.Defaults,
+		Stdin:    a.Stdin,
+		Stdout:   out,
+		Stderr:   errOut,
+	}
+	if interactive && interactiveHook != nil {
+		runner.Stdout = a.Stdout
+		runner.Stderr = a.Stderr
+	}
+	var err error
+	if interactive && interactiveHook != nil {
+		prepared, prepareErr := runner.Prepare(ctx, *operation.Hook)
+		if prepareErr != nil {
+			err = prepareErr
+		} else {
+			defer prepared.Close()
+			err = prepared.Err(interactiveHook(ctx, prepared))
+		}
+	} else {
+		err = runner.Run(ctx, *operation.Hook)
+	}
+	run := ""
+	if operation.Hook != nil {
+		run = operation.Hook.Run
+	}
+	message := ""
+	if err != nil {
+		message = err.Error()
+	}
+	var recordErr error
+	if store != nil {
+		recordErr = store.RecordHook(
+			operation.ID,
+			operation.App,
+			operation.HookPhase,
+			run,
+			err == nil,
+			message,
+		)
+	}
+	if err != nil && !operation.ContinueOnErr {
+		if recordErr != nil {
+			return "", errors.Join(err, fmt.Errorf("record hook state: %w", recordErr))
+		}
+		return "", err
+	}
+	if err != nil {
+		warning := fmt.Sprintf("警告：%v（continue_on_error 已开启）", err)
+		fmt.Fprintln(errOut, warning)
+		if recordErr != nil {
+			return warning, fmt.Errorf("record hook state: %w", recordErr)
+		}
+		return warning, nil
+	}
+	if recordErr != nil {
+		return "", fmt.Errorf("record hook state: %w", recordErr)
+	}
+	return "", nil
 }
 
 func (a *App) executePackageInstall(
@@ -693,16 +700,12 @@ func (a *App) executePackageUninstallWithIO(
 ) error {
 	key := state.PackageKey(operation.Manager, operation.Package)
 	record := store.Data.Packages[key]
-	if record == nil {
-		return nil
-	}
-	remaining := without(record.Owners, operation.Host)
-	if len(remaining) > 0 || !record.InstalledByDotkit {
-		record.Owners = remaining
-		if len(record.Owners) == 0 {
-			delete(store.Data.Packages, key)
+	if record != nil {
+		remaining := state.RemoveOwner(record.Owners, operation.Host)
+		if len(remaining) > 0 {
+			record.Owners = remaining
+			return store.Save()
 		}
-		return store.Save()
 	}
 	definition, ok := cfg.PackageManagers.Managers[operation.Manager]
 	if !ok {
@@ -717,6 +720,14 @@ func (a *App) executePackageUninstallWithIO(
 		Manager:      operation.Manager,
 		Definition:   definition,
 		Declarations: []config.PackageDecl{declaration},
+	}
+	status, err := packages.CheckInstalled(ctx, selection, declaration)
+	if err != nil {
+		return err
+	}
+	if status == packages.NotInstalled {
+		delete(store.Data.Packages, key)
+		return store.Save()
 	}
 	argv, err := packages.Command(selection, "uninstall", declaration)
 	if err != nil {
@@ -751,21 +762,4 @@ func backupCurrent(store *state.Store, cfg *config.Config, target string) (strin
 		return "", err
 	}
 	return path, nil
-}
-
-func sortedPackageRecords(records map[string]*state.PackageRecord, owner string) []*state.PackageRecord {
-	var result []*state.PackageRecord
-	for _, record := range records {
-		for _, candidate := range record.Owners {
-			if candidate == owner {
-				result = append(result, record)
-				break
-			}
-		}
-	}
-	sort.Slice(result, func(i, j int) bool {
-		return state.PackageKey(result[i].Manager, result[i].Package) <
-			state.PackageKey(result[j].Manager, result[j].Package)
-	})
-	return result
 }

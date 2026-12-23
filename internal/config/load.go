@@ -129,6 +129,17 @@ func ValidateApplication(app *Application) error {
 	if strings.TrimSpace(app.Name) == "" {
 		return fmt.Errorf("application name is required")
 	}
+	for phase := range app.Hooks {
+		switch phase {
+		case "pre_install", "post_install", "pre_uninstall", "post_uninstall":
+		default:
+			return fmt.Errorf(
+				"application %q uses unsupported hook phase %q; supported phases are pre_install, post_install, pre_uninstall and post_uninstall",
+				app.Name,
+				phase,
+			)
+		}
+	}
 	for index, rule := range app.Config {
 		if strings.TrimSpace(rule.Source) == "" {
 			return fmt.Errorf("application %q config rule %d has no source", app.Name, index+1)
@@ -312,12 +323,4 @@ func PlatformTarget(rule ConfigRule, platform string) (string, bool) {
 		return "", false
 	}
 	return os.ExpandEnv(ExpandHome(value)), true
-}
-
-func ResolveSource(cfg *Config, source string) string {
-	return cfg.ResolveSourcePath(source)
-}
-
-func ResolveTarget(value string) string {
-	return filepath.Clean(ExpandHome(value))
 }

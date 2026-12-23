@@ -160,7 +160,7 @@ func (c *Config) DefaultMode() string {
 	return c.Config.DefaultMode
 }
 
-func (c *Config) ResolveProjectPath(value string) string {
+func (c *Config) ResolveTargetPath(value string) string {
 	return resolvePath(c.Root, value, c.Root)
 }
 

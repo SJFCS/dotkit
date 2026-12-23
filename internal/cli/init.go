@@ -13,13 +13,18 @@ import (
 var defaultAgeScript []byte
 
 type initOptions struct {
-	directory string
-	mode      string
-	url       string
-	branch    string
+	directory   string
+	mode        string
+	url         string
+	branch      string
+	printConfig bool
 }
 
 func (a *App) commandInit(options initOptions) error {
+	if options.printConfig {
+		fmt.Fprint(a.Stdout, defaultConfigYAML)
+		return nil
+	}
 	directory, mode, url, branch := options.directory, options.mode, options.url, options.branch
 	if mode != "" {
 		var err error
@@ -366,11 +371,13 @@ package_managers:
     brew:
       executable: brew
       commands:
+        installed: ["$executable", list, --versions, "$package"]
         install: [install, "$package", "$args"]
         uninstall: [uninstall, "$package"]
     pacman:
       executable: pacman
       commands:
+        installed: ["$executable", -Q, "$package"]
         install: [sudo, pacman, -S, --needed, "$package", "$args"]
         uninstall: [sudo, pacman, -Rns, "$package"]
     winget:
@@ -381,11 +388,13 @@ package_managers:
     scoop:
       executable: scoop
       commands:
+        installed: ["$executable", info, "$package"]
         install: [install, "$package", "$args"]
         uninstall: [uninstall, "$package"]
     npm:
       executable: npm
       commands:
+        installed: ["$executable", list, -g, --depth=0, "$package"]
         install: [install, -g, "$package", "$args"]
         uninstall: [uninstall, -g, "$package"]
 

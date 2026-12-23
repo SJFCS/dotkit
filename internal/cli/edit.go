@@ -25,55 +25,43 @@ func (a *App) commandEdit(root, inputPath string) error {
 	if err != nil {
 		return err
 	}
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err := state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	crypt := &crypto.Manager{
-		Settings: cfg.Encryption,
-		State:    store,
-		Root:     cfg.Root,
-		Stdout:   a.Stdout,
-		Stderr:   a.Stderr,
-	}
 	ctx := a.context()
-	if err := crypt.Recover(ctx); err != nil {
-		return err
-	}
-	wasEncrypted := false
-	if configured {
-		wasEncrypted, err = crypt.IsEncrypted(source)
-		if err != nil {
-			return err
-		}
-		if wasEncrypted {
-			if err := crypt.Decrypt(ctx, source, source); err != nil {
+	return a.runLockedState(ctx, cfg, lockedStateOptions{
+		recoverConfig: true,
+		stdout:        a.Stdout,
+		stderr:        a.Stderr,
+	}, func(_ *state.Store, crypt *crypto.Manager) error {
+		wasEncrypted := false
+		if configured {
+			var err error
+			wasEncrypted, err = crypt.IsEncrypted(source)
+			if err != nil {
 				return err
 			}
+			if wasEncrypted {
+				if err := crypt.Decrypt(ctx, source, source); err != nil {
+					return err
+				}
+			}
 		}
-	}
-	if err := a.runEditor(source); err != nil {
-		return err
-	}
-	if configured && wasEncrypted {
-		encrypted, err := crypt.IsEncrypted(source)
-		if err != nil {
+		if err := a.runEditor(source); err != nil {
 			return err
 		}
-		if encrypted {
-			return fmt.Errorf("%s is unexpectedly encrypted after editing", source)
+		if configured && wasEncrypted {
+			encrypted, err := crypt.IsEncrypted(source)
+			if err != nil {
+				return err
+			}
+			if encrypted {
+				return fmt.Errorf("%s is unexpectedly encrypted after editing", source)
+			}
+			if err := crypt.Encrypt(ctx, source, source); err != nil {
+				return err
+			}
+			fmt.Fprintf(a.Stdout, "已加密并更新 %s\n", source)
 		}
-		if err := crypt.Encrypt(ctx, source, source); err != nil {
-			return err
-		}
-		fmt.Fprintf(a.Stdout, "已加密并更新 %s\n", source)
-	}
-	return nil
+		return nil
+	})
 }
 
 func resolveManagedFile(cfg *config.Config, input string) (string, bool, error) {
@@ -93,7 +81,7 @@ func resolveManagedFile(cfg *config.Config, input string) (string, bool, error) 
 				source: source,
 			}
 			for _, target := range rule.Targets {
-				ruleInfo.targets = append(ruleInfo.targets, config.ResolveTarget(target))
+				ruleInfo.targets = append(ruleInfo.targets, cfg.ResolveTargetPath(target))
 			}
 			rules = append(rules, ruleInfo)
 		}

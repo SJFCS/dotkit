@@ -97,6 +97,28 @@ func TestInitRejectsExistingPlainDirectory(t *testing.T) {
 	}
 }
 
+func TestInitPrintConfigHasNoSideEffects(t *testing.T) {
+	isolateCLIConfig(t)
+	root := filepath.Join(t.TempDir(), "dotfiles")
+
+	code, stdout, stderr := runRawApp(newTestApp(t.TempDir(), ""), "init", "--print-config", "--dir", root)
+	if code != 0 {
+		t.Fatalf("init --print-config failed: %s", stderr)
+	}
+	if stdout != defaultConfigYAML {
+		t.Fatalf("printed config differs from default config:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "installed:") {
+		t.Fatalf("printed config has no package detection commands:\n%s", stdout)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("--print-config created repository directory: %v", err)
+	}
+	if _, err := os.Stat(mustGlobalConfigPath(t)); !os.IsNotExist(err) {
+		t.Fatalf("--print-config wrote global config: %v", err)
+	}
+}
+
 func TestInitExistingNonDotkitGitRepository(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")

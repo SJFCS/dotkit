@@ -32,7 +32,7 @@ func IsSatisfied(
 	if operation.Kind != planner.Deploy {
 		return false, nil
 	}
-	source := config.ResolveSource(cfg, operation.Source)
+	source := cfg.ResolveSourcePath(operation.Source)
 	sourceInfo, err := os.Lstat(source)
 	if err != nil {
 		return false, err
@@ -53,7 +53,7 @@ func IsSatisfied(
 		fileMode:  fileMode,
 		facts:     facts,
 	}
-	target := config.ResolveTarget(operation.Target)
+	target := cfg.ResolveTargetPath(operation.Target)
 	if sourceInfo.IsDir() {
 		return checker.directorySatisfied(source, target)
 	}

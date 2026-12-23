@@ -218,6 +218,7 @@ func (a *App) newInitCommand() *cobra.Command {
 	command.Flags().StringVar(&options.mode, "mode", "", "初始化模式：local 或 git")
 	command.Flags().StringVar(&options.url, "url", "", "Git 仓库地址（配合 --mode git）")
 	command.Flags().StringVar(&options.branch, "branch", "", "Git 分支（配合 --mode git）")
+	command.Flags().BoolVar(&options.printConfig, "print-config", false, "打印初始化默认配置并退出")
 	return command
 }
 
@@ -235,8 +236,8 @@ func (a *App) newApplyCommand() *cobra.Command {
 	command.Flags().StringVar(&options.root, "root", "", "dotfile 仓库根目录")
 	command.Flags().BoolVar(&options.dryRun, "dry-run", false, "只展示计划，不修改文件")
 	command.Flags().BoolVar(&options.yes, "yes", false, "跳过确认")
-	command.Flags().BoolVar(&options.skipPackages, "skip-packages", false, "跳过包检查、安装与应用安装 Hook")
-	command.Flags().BoolVar(&options.skipConfig, "skip-config", false, "只处理包，不部署配置或运行部署 Hook")
+	command.Flags().BoolVar(&options.skipPackages, "skip-packages", false, "跳过包检查与安装，只处理配置")
+	command.Flags().BoolVar(&options.skipConfig, "skip-config", false, "只处理软件包，不部署配置")
 	return command
 }
 
@@ -244,7 +245,7 @@ func (a *App) newUnapplyCommand() *cobra.Command {
 	options := unapplyOptions{}
 	command := &cobra.Command{
 		Use:   "unapply",
-		Short: "撤销 apply：恢复 dotfile 并清理包与状态",
+		Short: "撤销 apply：恢复 dotfile 并卸载软件包",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return a.commandUnapply(options)
@@ -255,8 +256,8 @@ func (a *App) newUnapplyCommand() *cobra.Command {
 	command.Flags().BoolVar(&options.dryRun, "dry-run", false, "只展示计划，不修改文件")
 	command.Flags().BoolVar(&options.yes, "yes", false, "跳过确认")
 	command.Flags().BoolVar(&options.force, "force", false, "备份后移除被修改或共享的目标")
-	command.Flags().BoolVar(&options.skipPackages, "skip-packages", false, "只恢复配置，不移除包引用或卸载软件包")
-	command.Flags().BoolVar(&options.skipConfig, "skip-config", false, "只清理包，不恢复配置")
+	command.Flags().BoolVar(&options.skipPackages, "skip-packages", false, "只恢复配置，跳过软件包卸载")
+	command.Flags().BoolVar(&options.skipConfig, "skip-config", false, "只处理软件包，不恢复配置")
 	return command
 }
 

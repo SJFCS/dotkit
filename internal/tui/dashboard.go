@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -18,40 +20,87 @@ import (
 
 var ErrCanceled = errors.New("operation canceled")
 
-type TaskState int
-
 const (
-	TaskPending TaskState = iota
-	TaskRunning
-	TaskSuccess
-	TaskFailed
-	TaskSkipped
-	TaskWarning
+	dashboardLockGlyph = "\uf13e"
+	dashboardCheckJobs = 4
 )
 
-func (s TaskState) Label() string {
-	switch s {
-	case TaskRunning:
-		return "运行中"
-	case TaskSuccess:
-		return "完成"
-	case TaskFailed:
-		return "失败"
-	case TaskSkipped:
-		return "已跳过"
-	case TaskWarning:
-		return "警告"
+type ItemKind int
+
+const (
+	ItemPackage ItemKind = iota
+	ItemConfig
+	ItemHook
+)
+
+func (k ItemKind) String() string {
+	switch k {
+	case ItemPackage:
+		return "软件包"
+	case ItemHook:
+		return "Hook"
 	default:
-		return "待执行"
+		return "配置"
 	}
 }
 
-type Task struct {
-	ID          string
-	App         string
-	Group       string
-	Description string
-	Kind        string
+type CheckState int
+
+const (
+	CheckPending CheckState = iota
+	CheckReady
+	CheckUnknown
+)
+
+type CheckResult struct {
+	State CheckState
+	Err   error
+}
+
+type ItemCheck func(context.Context) CheckResult
+
+type ItemState int
+
+const (
+	ItemChecking ItemState = iota
+	ItemReady
+	ItemPending
+	ItemUnknown
+	ItemCheckFailed
+	ItemRunning
+	ItemFailed
+)
+
+type ItemLabels struct {
+	Ready   string
+	Pending string
+	Running string
+	Failed  string
+}
+
+type PlanItem struct {
+	Kind           ItemKind
+	Name           string
+	Manager        string
+	Mode           string
+	Encrypted      bool
+	EncryptedFiles []string
+	Source         string
+	SourcePath     string
+	Target         string
+	Excludes       []string
+	Permissions    string
+	Args           []string
+	Command        string
+	Note           string
+	Labels         ItemLabels
+	Check          ItemCheck
+	InitiallyReady bool
+}
+
+type PlanApp struct {
+	Name  string
+	Items []PlanItem
 }
 
 type DashboardOptions struct {
@@ -80,11 +129,11 @@ type DashboardResult struct {
 }
 
 type DashboardExecAPI interface {
-	Writer(task int) io.Writer
-	Flush(task int)
-	Log(task int, format string, args ...any)
-	SetState(task int, state TaskState)
-	RunInteractive(ctx context.Context, task int, cmd *exec.Cmd) error
+	Writer(item int) io.Writer
+	Flush(item int)
+	Log(item int, format string, args ...any)
+	SetState(item int, state ItemState)
+	RunInteractive(ctx context.Context, item int, cmd *exec.Cmd) error
 }
 
 type DashboardExecutor func(ctx context.Context, api DashboardExecAPI) error
@@ -98,13 +147,18 @@ const (
 	dashboardPreview
 )
 
-type taskStateMsg struct {
-	task  int
-	state TaskState
+type itemCheckDoneMsg struct {
+	item   int
+	result CheckResult
+}
+
+type itemStateMsg struct {
+	item  int
+	state ItemState
 }
 
 type logLineMsg struct {
-	task int
+	item int
 	line string
 }
 
@@ -113,38 +167,60 @@ type execFinishedMsg struct {
 }
 
 type runInteractiveMsg struct {
-	task int
+	item int
 	cmd  *exec.Cmd
 	done chan error
 }
 
 type interactiveFinishedMsg struct {
-	task int
+	item int
 	err  error
+}
+
+type previewReadyMsg struct{}
+
+type dashboardAppRange struct {
+	app   int
+	start int
+	end   int
 }
 
 type dashboardModel struct {
 	theme   Theme
 	options DashboardOptions
-	tasks   []Task
-	states  []TaskState
+	apps    []PlanApp
+	items   []PlanItem
+	ranges  []dashboardAppRange
+	states  []ItemState
+	errors  []string
 	logs    []*LogBuffer
 	writers []*LineWriter
 
-	cursor           int
-	expandedApps     map[int]bool
-	expandedSections map[int]bool
-	phase            dashboardPhase
-	result           DashboardResult
-	err              error
+	globalLog    *LogBuffer
+	globalWriter *LineWriter
 
-	parentCtx context.Context
-	execCtx   context.Context
-	cancel    context.CancelFunc
-	executor  DashboardExecutor
-	api       *dashboardAPI
-	send      func(tea.Msg)
-	execDone  chan struct{}
+	cursor       int
+	expandedApps map[int]bool
+	phase        dashboardPhase
+	result       DashboardResult
+	err          error
+
+	parentCtx        context.Context
+	checkCtx         context.Context
+	cancelCheck      context.CancelFunc
+	checkQueue       []int
+	checkPending     int
+	checkRunning     int
+	checksDone       bool
+	checksStopped    bool
+	autoStartPending bool
+
+	execCtx  context.Context
+	cancel   context.CancelFunc
+	executor DashboardExecutor
+	api      *dashboardAPI
+	send     func(tea.Msg)
+	execDone chan struct{}
 
 	spinner  spinner.Model
 	viewport viewport.Model
@@ -152,50 +228,46 @@ type dashboardModel struct {
 	width  int
 	height int
 
-	wide         bool
-	taskWidth    int
-	taskHeight   int
-	logWidth     int
-	logHeight    int
-	taskBody     int
-	logBody      int
-	logViewportH int
+	listHeight   int
+	detailHeight int
+	listBody     int
+	detailBody   int
 
-	logFollow         bool
-	canceling         bool
-	interrupted       bool
-	interactiveActive bool
+	follow         bool
+	canceling      bool
+	interrupted    bool
+	interactiveRun bool
 }
 
 type dashboardAPI struct {
 	model *dashboardModel
 }
 
-func (a *dashboardAPI) Writer(task int) io.Writer {
-	return a.model.writer(task)
+func (a *dashboardAPI) Writer(item int) io.Writer {
+	return a.model.writer(item)
 }
 
-func (a *dashboardAPI) Flush(task int) {
-	a.model.flushWriter(task)
+func (a *dashboardAPI) Flush(item int) {
+	a.model.flushWriter(item)
 }
 
-func (a *dashboardAPI) Log(task int, format string, args ...any) {
+func (a *dashboardAPI) Log(item int, format string, args ...any) {
 	text := strings.TrimRight(fmt.Sprintf(format, args...), "\n")
 	for _, line := range strings.Split(text, "\n") {
 		if line == "" {
 			continue
 		}
-		a.model.emit(logLineMsg{task: task, line: line})
+		a.model.emit(logLineMsg{item: item, line: line})
 	}
 }
 
-func (a *dashboardAPI) SetState(task int, state TaskState) {
-	a.model.emit(taskStateMsg{task: task, state: state})
+func (a *dashboardAPI) SetState(item int, state ItemState) {
+	a.model.emit(itemStateMsg{item: item, state: state})
 }
 
-func (a *dashboardAPI) RunInteractive(ctx context.Context, task int, cmd *exec.Cmd) error {
+func (a *dashboardAPI) RunInteractive(ctx context.Context, item int, cmd *exec.Cmd) error {
 	done := make(chan error, 1)
-	a.model.emit(runInteractiveMsg{task: task, cmd: cmd, done: done})
+	a.model.emit(runInteractiveMsg{item: item, cmd: cmd, done: done})
 	select {
 	case err := <-done:
 		return err
@@ -207,7 +279,7 @@ func (a *dashboardAPI) RunInteractive(ctx context.Context, task int, cmd *exec.C
 func RunDashboard(
 	ctx context.Context,
 	options DashboardOptions,
-	tasks []Task,
+	apps []PlanApp,
 	executor DashboardExecutor,
 ) (DashboardResult, error) {
 	if options.Input == nil {
@@ -216,17 +288,20 @@ func RunDashboard(
 	if options.Output == nil {
 		options.Output = os.Stdout
 	}
-	model := newDashboardModel(options, tasks, executor)
+	model := newDashboardModel(options, apps, executor)
 	model.parentCtx = ctx
-	program := tea.NewProgram(
-		model,
-		tea.WithAltScreen(),
+	programOptions := []tea.ProgramOption{
 		tea.WithInput(options.Input),
 		tea.WithOutput(options.Output),
-	)
+	}
+	if !options.Preview {
+		programOptions = append(programOptions, tea.WithAltScreen())
+	}
+	program := tea.NewProgram(model, programOptions...)
 	model.send = program.Send
 	final, err := program.Run()
 	if err != nil {
+		model.cancelChecks()
 		if model.phase == dashboardRunning {
 			model.cancelExecution()
 			model.waitExecution()
@@ -240,6 +315,7 @@ func RunDashboard(
 	if !ok {
 		return DashboardResult{Status: DashboardFailed, Err: errors.New("unexpected dashboard state")}, errors.New("unexpected dashboard state")
 	}
+	finished.cancelChecks()
 	if finished.phase == dashboardRunning {
 		finished.cancelExecution()
 		finished.waitExecution()
@@ -270,53 +346,101 @@ func RunDashboard(
 
 func newDashboardModel(
 	options DashboardOptions,
-	tasks []Task,
+	apps []PlanApp,
 	executor DashboardExecutor,
 ) *dashboardModel {
 	theme := DefaultTheme()
-	phase := dashboardReview
-	if options.Preview {
-		phase = dashboardPreview
-	} else if options.AutoStart {
-		phase = dashboardRunning
-	}
 	model := &dashboardModel{
-		theme:            theme,
-		options:          options,
-		tasks:            append([]Task(nil), tasks...),
-		states:           make([]TaskState, len(tasks)),
-		logs:             make([]*LogBuffer, len(tasks)),
-		writers:          make([]*LineWriter, len(tasks)),
-		expandedApps:     make(map[int]bool),
-		expandedSections: make(map[int]bool),
-		phase:            phase,
-		executor:         executor,
-		width:            100,
-		height:           30,
-		logFollow:        true,
+		theme:        theme,
+		options:      options,
+		apps:         clonePlanApps(apps),
+		expandedApps: make(map[int]bool),
+		phase:        dashboardReview,
+		executor:     executor,
+		width:        100,
+		height:       30,
+		follow:       true,
+		globalLog:    NewLogBuffer(MaxTaskLogLines),
 	}
 	model.api = &dashboardAPI{model: model}
-	for index := range model.logs {
-		model.logs[index] = NewLogBuffer(MaxTaskLogLines)
+	for appIndex, app := range model.apps {
+		start := len(model.items)
+		for _, item := range app.Items {
+			model.items = append(model.items, item)
+			if item.Check != nil {
+				model.states = append(model.states, ItemChecking)
+				model.checkQueue = append(model.checkQueue, len(model.items)-1)
+			} else if item.InitiallyReady {
+				model.states = append(model.states, ItemReady)
+			} else {
+				model.states = append(model.states, ItemPending)
+			}
+			model.errors = append(model.errors, "")
+			model.logs = append(model.logs, NewLogBuffer(MaxTaskLogLines))
+		}
+		model.ranges = append(model.ranges, dashboardAppRange{
+			app:   appIndex,
+			start: start,
+			end:   len(model.items),
+		})
 	}
+	model.writers = make([]*LineWriter, len(model.items))
+	model.checkPending = len(model.checkQueue)
+	model.checksDone = model.checkPending == 0
+
+	switch {
+	case options.Preview:
+		model.phase = dashboardPreview
+		model.result = DashboardResult{Status: DashboardPreview}
+	case options.AutoStart && model.checksDone:
+		model.phase = dashboardRunning
+	case options.AutoStart:
+		model.autoStartPending = true
+	}
+
 	model.spinner = spinner.New(
 		spinner.WithSpinner(spinner.MiniDot),
-		spinner.WithStyle(theme.Accent),
+		spinner.WithStyle(theme.Info),
 	)
 	model.viewport = viewport.New(40, 10)
 	model.viewport.MouseWheelEnabled = false
-	if phase == dashboardPreview {
-		model.result = DashboardResult{Status: DashboardPreview}
-	}
 	model.recalcLayout()
 	return model
 }
 
-func (m *dashboardModel) Init() tea.Cmd {
-	if m.phase == dashboardRunning {
-		return tea.Batch(m.startExecution(), m.spinner.Tick)
+func clonePlanApps(apps []PlanApp) []PlanApp {
+	result := make([]PlanApp, len(apps))
+	for appIndex, app := range apps {
+		result[appIndex] = PlanApp{
+			Name:  app.Name,
+			Items: append([]PlanItem(nil), app.Items...),
+		}
 	}
-	return nil
+	return result
+}
+
+func (m *dashboardModel) Init() tea.Cmd {
+	if m.options.Preview && m.checksDone {
+		return tea.Tick(10*time.Millisecond, func(time.Time) tea.Msg {
+			return previewReadyMsg{}
+		})
+	}
+	var commands []tea.Cmd
+	if !m.checksDone {
+		parent := m.parentCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		m.checkCtx, m.cancelCheck = context.WithCancel(parent)
+		commands = append(commands, m.queueChecks()...)
+	}
+	if m.phase == dashboardRunning {
+		commands = append(commands, m.startExecution())
+	}
+	if !m.checksDone || m.phase == dashboardRunning {
+		commands = append(commands, m.spinner.Tick)
+	}
+	return tea.Batch(commands...)
 }
 
 func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -327,7 +451,7 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recalcLayout()
 		return m, nil
 	case spinner.TickMsg:
-		if m.phase != dashboardRunning {
+		if m.checksDone && m.phase != dashboardRunning {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -335,25 +459,40 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case tea.KeyMsg:
 		return m.handleKey(msg)
-	case taskStateMsg:
-		if msg.task < 0 || msg.task >= len(m.states) {
-			return m, nil
-		}
-		m.states[msg.task] = msg.state
-		if msg.state == TaskRunning && !m.canceling {
-			m.selectTask(msg.task)
-		}
-		if msg.state == TaskFailed {
-			m.selectTask(msg.task)
+	case previewReadyMsg:
+		if m.options.Preview {
+			m.result = DashboardResult{Status: DashboardPreview}
+			return m, tea.Quit
 		}
 		return m, nil
-	case logLineMsg:
-		if msg.task < 0 || msg.task >= len(m.logs) {
+	case itemCheckDoneMsg:
+		return m.handleCheckDone(msg)
+	case itemStateMsg:
+		if msg.item < 0 || msg.item >= len(m.states) {
 			return m, nil
 		}
-		m.logs[msg.task].Add(msg.line)
-		if m.selectedTask() == msg.task {
-			m.refreshLogContent()
+		m.states[msg.item] = msg.state
+		if msg.state == ItemRunning {
+			m.errors[msg.item] = ""
+		}
+		if msg.state == ItemRunning && !m.canceling {
+			m.selectItem(msg.item)
+		}
+		if msg.state == ItemFailed {
+			m.selectItem(msg.item)
+		}
+		m.refreshDetailContent()
+		return m, nil
+	case logLineMsg:
+		if msg.item == -1 {
+			m.globalLog.Add(msg.line)
+		} else if msg.item >= 0 && msg.item < len(m.logs) {
+			m.logs[msg.item].Add(msg.line)
+		} else {
+			return m, nil
+		}
+		if msg.item == -1 || m.selectedItem() == msg.item || m.selectedItem() < 0 {
+			m.refreshDetailContent()
 		}
 		return m, nil
 	case execFinishedMsg:
@@ -370,19 +509,83 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		m.interactiveActive = true
+		m.interactiveRun = true
 		return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
 			select {
 			case msg.done <- err:
 			default:
 			}
-			return interactiveFinishedMsg{task: msg.task, err: err}
+			return interactiveFinishedMsg{item: msg.item, err: err}
 		})
 	case interactiveFinishedMsg:
-		m.interactiveActive = false
+		m.interactiveRun = false
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *dashboardModel) queueChecks() []tea.Cmd {
+	var commands []tea.Cmd
+	for m.checkRunning < dashboardCheckJobs && len(m.checkQueue) > 0 {
+		itemIndex := m.checkQueue[0]
+		m.checkQueue = m.checkQueue[1:]
+		item := m.items[itemIndex]
+		ctx := m.checkCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		commands = append(commands, func() tea.Msg {
+			return itemCheckDoneMsg{
+				item:   itemIndex,
+				result: item.Check(ctx),
+			}
+		})
+		m.checkRunning++
+	}
+	return commands
+}
+
+func (m *dashboardModel) handleCheckDone(msg itemCheckDoneMsg) (tea.Model, tea.Cmd) {
+	if m.checksStopped || msg.item < 0 || msg.item >= len(m.states) {
+		return m, nil
+	}
+	result := msg.result
+	switch {
+	case result.Err != nil:
+		m.states[msg.item] = ItemCheckFailed
+		m.errors[msg.item] = result.Err.Error()
+	case result.State == CheckReady:
+		m.states[msg.item] = ItemReady
+	case result.State == CheckUnknown:
+		m.states[msg.item] = ItemUnknown
+	default:
+		m.states[msg.item] = ItemPending
+	}
+	if m.checkRunning > 0 {
+		m.checkRunning--
+	}
+	if m.checkPending > 0 {
+		m.checkPending--
+	}
+	commands := m.queueChecks()
+	if m.checkPending == 0 {
+		m.checksDone = true
+		m.recalcLayout()
+		if m.options.Preview {
+			m.result = DashboardResult{Status: DashboardPreview}
+			return m, tea.Quit
+		}
+		if m.autoStartPending {
+			m.autoStartPending = false
+			m.phase = dashboardRunning
+			m.follow = true
+			m.recalcLayout()
+			commands = append(commands, m.startExecution())
+		}
+	} else {
+		m.refreshDetailContent()
+	}
+	return m, tea.Batch(commands...)
 }
 
 func (m *dashboardModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -394,7 +597,10 @@ func (m *dashboardModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		m.moveSelection(1)
 		return m, nil
-	case " ", "right", "l":
+	case " ":
+		m.expandAll()
+		return m, nil
+	case "right", "l":
 		m.expandSelection()
 		return m, nil
 	case "left", "h":
@@ -402,54 +608,81 @@ func (m *dashboardModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "pgup":
 		m.viewport.ViewUp()
-		m.logFollow = false
+		m.follow = false
 		return m, nil
 	case "pgdown":
 		m.viewport.ViewDown()
-		m.logFollow = m.viewport.AtBottom()
+		m.follow = m.viewport.AtBottom()
 		return m, nil
+	case "ctrl+c":
+		return m.handleInterrupt()
 	}
+
 	switch m.phase {
 	case dashboardPreview:
 		switch key {
-		case "ctrl+c":
-			m.result = DashboardResult{Status: DashboardInterrupted, Err: context.Canceled}
-			return m, tea.Quit
-		case "esc", "q", "enter":
+		case "esc", "q":
+			if !m.checksDone {
+				m.stopChecks()
+			}
 			m.result = DashboardResult{Status: DashboardPreview}
 			return m, tea.Quit
+		case "enter":
+			if m.checksDone {
+				m.result = DashboardResult{Status: DashboardPreview}
+				return m, tea.Quit
+			}
 		}
 	case dashboardReview:
 		switch key {
-		case "ctrl+c":
-			m.result = DashboardResult{Status: DashboardInterrupted, Err: context.Canceled}
-			return m, tea.Quit
 		case "esc", "q":
+			if !m.checksDone {
+				m.stopChecks()
+			}
 			m.result = DashboardResult{Status: DashboardCanceled}
 			return m, tea.Quit
 		case "enter":
+			if !m.checksDone {
+				return m, nil
+			}
 			m.phase = dashboardRunning
-			m.logFollow = true
+			m.follow = true
 			m.recalcLayout()
 			return m, tea.Batch(m.startExecution(), m.spinner.Tick)
 		}
-	case dashboardRunning:
-		switch key {
-		case "ctrl+c":
-			if !m.canceling {
-				m.canceling = true
-				m.interrupted = true
-				m.refreshLogContent()
-				if m.cancel != nil {
-					m.cancel()
-				}
-			}
-			return m, nil
-		}
 	case dashboardDone:
 		switch key {
-		case "enter", "q", "esc", "ctrl+c":
+		case "enter", "q", "esc":
 			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m *dashboardModel) handleInterrupt() (tea.Model, tea.Cmd) {
+	if m.phase == dashboardDone {
+		return m, tea.Quit
+	}
+	if !m.checksDone {
+		m.stopChecks()
+		m.result = DashboardResult{Status: DashboardInterrupted, Err: context.Canceled}
+		return m, tea.Quit
+	}
+	switch m.phase {
+	case dashboardPreview:
+		m.result = DashboardResult{Status: DashboardInterrupted, Err: context.Canceled}
+		return m, tea.Quit
+	case dashboardReview:
+		m.result = DashboardResult{Status: DashboardInterrupted, Err: context.Canceled}
+		return m, tea.Quit
+	case dashboardRunning:
+		if !m.canceling {
+			m.canceling = true
+			m.interrupted = true
+			m.refreshDetailContent()
+			if m.cancel != nil {
+				m.cancel()
+			}
 		}
 	}
 	return m, nil
@@ -465,8 +698,8 @@ func (m *dashboardModel) moveSelection(delta int) {
 		return
 	}
 	m.cursor = next
-	m.logFollow = true
-	m.refreshLogContent()
+	m.follow = true
+	m.refreshDetailContent()
 }
 
 func (m *dashboardModel) expandSelection() {
@@ -476,15 +709,33 @@ func (m *dashboardModel) expandSelection() {
 	}
 	m.cursor = clamp(m.cursor, 0, len(rows)-1)
 	row := rows[m.cursor]
-	switch row.kind {
-	case rowApp:
-		m.expandedApps[row.groupStart] = true
-	case rowSection:
-		m.expandedSections[row.groupStart] = true
-	default:
+	if row.kind == rowItem {
+		m.expandedApps[row.app] = true
 		return
 	}
-	m.refreshLogContent()
+	m.expandedApps[row.app] = true
+	m.refreshDetailContent()
+}
+
+func (m *dashboardModel) expandAll() {
+	row, ok := m.selectedRow()
+	for appIndex := range m.apps {
+		m.expandedApps[appIndex] = true
+	}
+	if ok {
+		rows := m.buildRows()
+		for index, candidate := range rows {
+			if row.kind == rowItem && candidate.kind == rowItem && candidate.item == row.item {
+				m.cursor = index
+				break
+			}
+			if row.kind == rowApp && candidate.kind == rowApp && candidate.app == row.app {
+				m.cursor = index
+				break
+			}
+		}
+	}
+	m.refreshDetailContent()
 }
 
 func (m *dashboardModel) collapseSelection() {
@@ -494,28 +745,15 @@ func (m *dashboardModel) collapseSelection() {
 	}
 	m.cursor = clamp(m.cursor, 0, len(rows)-1)
 	row := rows[m.cursor]
-	switch row.kind {
-	case rowApp:
-		m.expandedApps[row.groupStart] = false
-	case rowSection:
-		if row.expanded {
-			m.expandedSections[row.groupStart] = false
-			return
-		}
-		appStart, _ := m.taskGroupStarts(row.groupStart)
-		m.focusGroup(rowApp, appStart)
-	case rowTask:
-		_, sectionStart := m.taskGroupStarts(row.taskIndex)
-		m.expandedSections[sectionStart] = false
-		m.focusGroup(rowSection, sectionStart)
-	}
-	m.refreshLogContent()
+	m.expandedApps[row.app] = false
+	m.focusApp(row.app)
+	m.refreshDetailContent()
 }
 
-func (m *dashboardModel) focusGroup(kind dashboardRowKind, groupStart int) {
+func (m *dashboardModel) focusApp(appIndex int) {
 	rows := m.buildRows()
 	for index, row := range rows {
-		if row.kind == kind && row.groupStart == groupStart {
+		if row.kind == rowApp && row.app == appIndex {
 			m.cursor = index
 			return
 		}
@@ -523,49 +761,47 @@ func (m *dashboardModel) focusGroup(kind dashboardRowKind, groupStart int) {
 	m.cursor = clamp(m.cursor, 0, max(0, len(rows)-1))
 }
 
-func (m *dashboardModel) selectTask(taskIndex int) {
-	if taskIndex < 0 || taskIndex >= len(m.tasks) {
+func (m *dashboardModel) selectItem(itemIndex int) {
+	if itemIndex < 0 || itemIndex >= len(m.items) {
 		return
 	}
-	appStart, sectionStart := m.taskGroupStarts(taskIndex)
-	m.expandedApps[appStart] = true
-	m.expandedSections[sectionStart] = true
-	for index, row := range m.buildRows() {
-		if row.kind == rowTask && row.taskIndex == taskIndex {
+	appIndex := m.appForItem(itemIndex)
+	m.expandedApps[appIndex] = true
+	rows := m.buildRows()
+	for index, row := range rows {
+		if row.kind == rowItem && row.item == itemIndex {
 			m.cursor = index
 			break
 		}
 	}
-	m.logFollow = true
-	m.refreshLogContent()
+	m.follow = true
+	m.refreshDetailContent()
 }
 
-func (m *dashboardModel) selectedTask() int {
+func (m *dashboardModel) selectedRow() (dashboardRow, bool) {
 	rows := m.buildRows()
 	if len(rows) == 0 {
-		return -1
+		return dashboardRow{}, false
 	}
 	index := clamp(m.cursor, 0, len(rows)-1)
-	if rows[index].kind != rowTask {
-		return -1
-	}
-	return rows[index].taskIndex
+	return rows[index], true
 }
 
-func (m *dashboardModel) taskGroupStarts(taskIndex int) (int, int) {
-	app := displayApp(m.tasks[taskIndex])
-	group := displayGroup(m.tasks[taskIndex])
-	appStart := taskIndex
-	for appStart > 0 && displayApp(m.tasks[appStart-1]) == app {
-		appStart--
+func (m *dashboardModel) selectedItem() int {
+	row, ok := m.selectedRow()
+	if !ok || row.kind != rowItem {
+		return -1
 	}
-	sectionStart := taskIndex
-	for sectionStart > appStart &&
-		displayApp(m.tasks[sectionStart-1]) == app &&
-		displayGroup(m.tasks[sectionStart-1]) == group {
-		sectionStart--
+	return row.item
+}
+
+func (m *dashboardModel) appForItem(itemIndex int) int {
+	for _, itemRange := range m.ranges {
+		if itemIndex >= itemRange.start && itemIndex < itemRange.end {
+			return itemRange.app
+		}
 	}
-	return appStart, sectionStart
+	return 0
 }
 
 func (m *dashboardModel) startExecution() tea.Cmd {
@@ -607,21 +843,36 @@ func (m *dashboardModel) handleExecFinished(msg execFinishedMsg) (tea.Model, tea
 	failedIndex := -1
 	for index, state := range m.states {
 		switch state {
-		case TaskRunning:
+		case ItemRunning:
 			if interrupted {
-				m.states[index] = TaskSkipped
+				m.states[index] = ItemUnknown
 				m.logs[index].Add("已取消")
+			} else if err == nil {
+				m.states[index] = ItemReady
 			} else {
-				m.states[index] = TaskFailed
+				m.states[index] = ItemFailed
 				failedIndex = index
 			}
-		case TaskPending:
-			m.states[index] = TaskSkipped
+		case ItemPending, ItemUnknown, ItemChecking, ItemCheckFailed:
+			if err == nil && !interrupted {
+				m.states[index] = ItemReady
+				m.errors[index] = ""
+			} else if state == ItemChecking {
+				m.states[index] = ItemUnknown
+			}
 		}
 	}
 	if failedIndex == -1 {
 		for index, state := range m.states {
-			if state == TaskFailed {
+			if state == ItemFailed {
+				failedIndex = index
+				break
+			}
+		}
+	}
+	if failedIndex == -1 && err != nil {
+		for index, state := range m.states {
+			if state == ItemCheckFailed {
 				failedIndex = index
 				break
 			}
@@ -630,13 +881,13 @@ func (m *dashboardModel) handleExecFinished(msg execFinishedMsg) (tea.Model, tea
 	if err != nil && !interrupted {
 		if failedIndex >= 0 {
 			m.logs[failedIndex].Add("错误：" + err.Error())
-		} else if len(m.logs) > 0 {
-			failedIndex = 0
-			m.logs[0].Add("错误：" + err.Error())
+		} else {
+			m.globalLog.Add("错误：" + err.Error())
 		}
 	}
+	m.follow = true
 	if failedIndex >= 0 {
-		m.selectTask(failedIndex)
+		m.selectItem(failedIndex)
 	}
 
 	switch {
@@ -647,7 +898,7 @@ func (m *dashboardModel) handleExecFinished(msg execFinishedMsg) (tea.Model, tea
 	default:
 		m.result = DashboardResult{Status: DashboardSuccess}
 	}
-	m.refreshLogContent()
+	m.refreshDetailContent()
 	if interrupted {
 		return m, tea.Quit
 	}
@@ -667,28 +918,54 @@ func (m *dashboardModel) waitExecution() {
 	}
 }
 
+func (m *dashboardModel) stopChecks() {
+	m.checksStopped = true
+	m.cancelChecks()
+}
+
+func (m *dashboardModel) cancelChecks() {
+	if m.cancelCheck != nil {
+		m.cancelCheck()
+		m.cancelCheck = nil
+	}
+}
+
 func (m *dashboardModel) emit(msg tea.Msg) {
 	if m.send != nil {
 		m.send(msg)
 	}
 }
 
-func (m *dashboardModel) writer(task int) io.Writer {
-	if task < 0 || task >= len(m.writers) {
+func (m *dashboardModel) writer(item int) io.Writer {
+	if item == -1 {
+		if m.globalWriter == nil {
+			m.globalWriter = NewLineWriter(func(line string) {
+				m.emit(logLineMsg{item: -1, line: line})
+			})
+		}
+		return m.globalWriter
+	}
+	if item < 0 || item >= len(m.writers) {
 		return io.Discard
 	}
-	if m.writers[task] == nil {
-		index := task
-		m.writers[task] = NewLineWriter(func(line string) {
-			m.emit(logLineMsg{task: index, line: line})
+	if m.writers[item] == nil {
+		index := item
+		m.writers[item] = NewLineWriter(func(line string) {
+			m.emit(logLineMsg{item: index, line: line})
 		})
 	}
-	return m.writers[task]
+	return m.writers[item]
 }
 
-func (m *dashboardModel) flushWriter(task int) {
-	if task >= 0 && task < len(m.writers) && m.writers[task] != nil {
-		m.writers[task].Flush()
+func (m *dashboardModel) flushWriter(item int) {
+	if item == -1 {
+		if m.globalWriter != nil {
+			m.globalWriter.Flush()
+		}
+		return
+	}
+	if item >= 0 && item < len(m.writers) && m.writers[item] != nil {
+		m.writers[item].Flush()
 	}
 }
 
@@ -699,89 +976,39 @@ func (m *dashboardModel) recalcLayout() {
 	if m.height <= 0 {
 		m.height = 30
 	}
-	contentHeight := m.height - 4
-	if contentHeight < 5 {
-		contentHeight = 5
+	contentHeight := max(8, m.height-4)
+	m.listHeight = clamp(contentHeight*56/100, 5, 16)
+	m.detailHeight = contentHeight - m.listHeight - 1
+	if m.detailHeight < 5 {
+		m.detailHeight = 5
+		m.listHeight = max(5, contentHeight-m.detailHeight-1)
 	}
-	m.wide = false
-	if m.width >= 96 && contentHeight >= 12 {
-		left := clamp(m.width*42/100, 34, 60)
-		right := m.width - left
-		if right >= 34 {
-			m.wide = true
-			m.taskWidth = left
-			m.logWidth = right
-			m.taskHeight = contentHeight
-			m.logHeight = contentHeight
-		}
+	if m.listHeight < 5 {
+		m.listHeight = max(3, contentHeight-m.detailHeight-1)
 	}
-	if !m.wide {
-		m.taskWidth = m.width
-		m.logWidth = m.width
-		taskHeight := clamp(contentHeight*2/5, 5, contentHeight-6)
-		if taskHeight < 5 {
-			taskHeight = min(5, contentHeight)
-		}
-		logHeight := contentHeight - taskHeight - 1
-		if logHeight < 5 {
-			logHeight = min(5, contentHeight)
-			taskHeight = max(3, contentHeight-logHeight-1)
-		}
-		m.taskHeight = taskHeight
-		m.logHeight = logHeight
-	}
-	m.taskBody = max(1, m.taskHeight-3)
-	m.logBody = max(1, m.logHeight-3)
-	m.logViewportH = max(1, m.logBody-3)
-	m.viewport.Width = max(8, m.logWidth-4)
-	m.viewport.Height = m.logViewportH
-	m.refreshLogContent()
+	m.listBody = max(1, m.listHeight-3)
+	m.detailBody = max(1, m.detailHeight-3)
+	m.viewport.Width = max(8, m.width-4)
+	m.viewport.Height = m.detailBody
+	m.refreshDetailContent()
 }
 
-func (m *dashboardModel) refreshLogContent() {
-	if m.phase == dashboardPreview {
-		m.viewport.SetContent(m.theme.Muted.Render("预览模式：不会修改任何文件。\n按 Esc 或 q 退出。"))
-		m.viewport.GotoTop()
-		return
-	}
-	if m.phase == dashboardReview {
-		m.viewport.SetContent(m.theme.Muted.Render("等待确认。\n按 Enter 执行此计划，按 Esc 或 q 取消。"))
-		m.viewport.GotoTop()
-		return
-	}
-	taskIndex := m.selectedTask()
-	if taskIndex < 0 {
-		if m.err != nil {
-			m.viewport.SetContent(m.theme.Error.Render("错误：" + m.err.Error()))
-		} else {
-			m.viewport.SetContent("")
-		}
-		return
-	}
-	logs := m.logs[taskIndex]
-	content := ""
-	if logs != nil && len(logs.Lines()) > 0 {
-		content = logs.String()
-	} else if m.canceling {
-		content = m.theme.Warning.Render("正在取消并清理…")
+func (m *dashboardModel) refreshDetailContent() {
+	innerWidth := max(8, m.viewport.Width)
+	var lines []string
+	if m.phase == dashboardRunning || m.phase == dashboardDone {
+		lines = m.executionLines(innerWidth)
 	} else {
-		switch m.states[taskIndex] {
-		case TaskPending:
-			content = m.theme.Muted.Render("等待执行…")
-		case TaskRunning:
-			content = m.theme.Accent.Render("正在运行…")
-		case TaskSkipped:
-			content = m.theme.Muted.Render("已跳过")
-		case TaskWarning:
-			content = m.theme.Warning.Render("任务已完成，但有警告")
-		default:
-			content = m.theme.Muted.Render("（无输出）")
+		lines = m.detailLines(innerWidth)
+	}
+	m.viewport.SetContent(strings.Join(lines, "\n"))
+	if m.phase == dashboardRunning || m.phase == dashboardDone {
+		if m.follow {
+			m.viewport.GotoBottom()
 		}
+		return
 	}
-	m.viewport.SetContent(content)
-	if m.logFollow {
-		m.viewport.GotoBottom()
-	}
+	m.viewport.GotoTop()
 }
 
 func (m *dashboardModel) View() string {
@@ -795,41 +1022,33 @@ func (m *dashboardModel) View() string {
 	}
 	header := m.theme.RenderTitleBar("dotkit", m.options.Title, m.phaseBadge(), width)
 	meta := m.renderMetaLine(width)
-
-	taskCard := m.theme.CardBox(
-		fmt.Sprintf("任务 (%d)", len(m.tasks)),
-		m.renderTaskList(max(1, m.taskWidth-4)),
-		m.taskWidth,
-		m.taskHeight,
-		m.taskBorderColor(),
+	listCard := m.theme.CardBox(
+		"应用",
+		m.renderListBody(max(1, width-4)),
+		width,
+		m.listHeight,
+		m.listBorderColor(),
 	)
-	logCard := m.theme.CardBox(
-		m.logCardTitle(),
-		m.renderLogBody(max(1, m.logWidth-4)),
-		m.logWidth,
-		m.logHeight,
-		m.logBorderColor(),
+	detailCard := m.theme.CardBox(
+		m.detailCardTitle(),
+		m.renderDetailBody(max(1, width-4)),
+		width,
+		m.detailHeight,
+		m.detailBorderColor(),
 	)
-
-	var body string
-	if m.wide {
-		body = lipgloss.JoinHorizontal(lipgloss.Top, taskCard, logCard)
-	} else {
-		body = taskCard + "\n\n" + logCard
-	}
 	footer := m.theme.RenderFooter(width, m.footerHints()...)
-	view := header + "\n" + meta + "\n" + body + "\n" + footer
-	if height > 0 {
-		lines := strings.Split(view, "\n")
-		if len(lines) > height {
-			lines = lines[:height]
-		}
-		view = strings.Join(lines, "\n")
+	view := header + "\n" + meta + "\n" + listCard + "\n" + detailCard + "\n" + footer
+	lines := strings.Split(view, "\n")
+	if len(lines) > height {
+		lines = lines[:height]
 	}
-	return view
+	return strings.Join(lines, "\n")
 }
 
 func (m *dashboardModel) phaseBadge() string {
+	if !m.checksDone {
+		return "检测中"
+	}
 	switch m.phase {
 	case dashboardPreview:
 		return "预览"
@@ -852,101 +1071,53 @@ func (m *dashboardModel) phaseBadge() string {
 	}
 }
 
-func (m *dashboardModel) counts() (success, failed, skipped, warning, completed int) {
-	for _, state := range m.states {
-		switch state {
-		case TaskSuccess:
-			success++
-			completed++
-		case TaskFailed:
-			failed++
-			completed++
-		case TaskSkipped:
-			skipped++
-			completed++
-		case TaskWarning:
-			warning++
-			completed++
-		}
-	}
-	return
-}
-
 func (m *dashboardModel) renderMetaLine(width int) string {
-	success, failed, skipped, warning, completed := m.counts()
 	hostLabel := strings.TrimSpace(strings.Join(m.options.Hosts, ", "))
 	if hostLabel != "" {
 		hostLabel += " · "
 	}
-	var text string
-	var style = m.theme.Text
-	switch m.phase {
-	case dashboardReview:
-		text = fmt.Sprintf("%s%d 项操作 · 等待确认", hostLabel, len(m.tasks))
-	case dashboardPreview:
-		text = fmt.Sprintf("%s%d 项操作 · 预览模式，不会修改文件", hostLabel, len(m.tasks))
-	case dashboardRunning:
-		if m.canceling {
-			style = m.theme.Warning
-			text = hostLabel + "正在取消并清理"
-		} else {
-			text = fmt.Sprintf("%s执行中", hostLabel)
-		}
-	case dashboardDone:
-		switch m.result.Status {
-		case DashboardSuccess:
-			style = m.theme.Success
-			text = hostLabel + "✓ 执行完成"
-			if success > 0 {
-				text += fmt.Sprintf(" · 成功 %d", success)
+	text := ""
+	style := m.theme.Text
+	if !m.checksDone {
+		style = m.theme.Accent
+		text = hostLabel + "正在检测软件包与配置…"
+	} else {
+		switch m.phase {
+		case dashboardPreview:
+			style = m.theme.Accent
+			text = hostLabel + "检测完成 · 预览模式，不会修改文件"
+		case dashboardReview:
+			text = hostLabel + "检测完成 · 等待确认"
+		case dashboardRunning:
+			if m.canceling {
+				style = m.theme.Warning
+				text = hostLabel + "正在取消并清理"
+			} else {
+				style = m.theme.Accent
+				text = hostLabel + "正在执行"
 			}
-			if warning > 0 {
-				text += fmt.Sprintf(" · 警告 %d", warning)
-			}
-			if skipped > 0 {
-				text += fmt.Sprintf(" · 跳过 %d", skipped)
-			}
-		case DashboardFailed:
-			style = m.theme.Error
-			text = hostLabel + "✗ 执行失败"
-			if success > 0 {
-				text += fmt.Sprintf(" · 成功 %d", success)
-			}
-			if failed > 0 {
-				text += fmt.Sprintf(" · 失败 %d", failed)
-			}
-			if skipped > 0 {
-				text += fmt.Sprintf(" · 跳过 %d", skipped)
-			}
-			if warning > 0 {
-				text += fmt.Sprintf(" · 警告 %d", warning)
-			}
-			if m.err != nil {
-				text += " · " + m.err.Error()
-			}
-		default:
-			style = m.theme.Warning
-			text = hostLabel + "已取消"
-			if skipped > 0 {
-				text += fmt.Sprintf(" · 跳过 %d", skipped)
+		case dashboardDone:
+			switch m.result.Status {
+			case DashboardSuccess:
+				style = m.theme.Success
+				text = hostLabel + "执行完成"
+			case DashboardFailed:
+				style = m.theme.Error
+				text = hostLabel + "执行失败"
+				if m.err != nil {
+					text += " · " + m.err.Error()
+				}
+			default:
+				style = m.theme.Warning
+				text = hostLabel + "已取消"
 			}
 		}
-	}
-
-	total := len(m.tasks)
-	showBar := (m.phase == dashboardRunning || m.phase == dashboardDone) && total > 0 && width >= 72
-	if showBar {
-		bar := m.theme.ProgressBar(completed, total, 24, failed > 0)
-		barWidth := ansi.StringWidth(bar)
-		text = ansi.Truncate(text, max(1, width-barWidth-2), "…")
-		gap := max(1, width-ansi.StringWidth(text)-barWidth)
-		return style.Render(text) + strings.Repeat(" ", gap) + bar
 	}
 	return style.Render(ansi.Truncate(text, width, "…"))
 }
 
-func (m *dashboardModel) taskBorderColor() lipgloss.AdaptiveColor {
-	if m.phase == dashboardRunning && !m.canceling {
+func (m *dashboardModel) listBorderColor() lipgloss.AdaptiveColor {
+	if !m.checksDone || (m.phase == dashboardRunning && !m.canceling) {
 		return m.theme.Palette.BorderFocus
 	}
 	if m.phase == dashboardDone && m.result.Status == DashboardFailed {
@@ -955,50 +1126,70 @@ func (m *dashboardModel) taskBorderColor() lipgloss.AdaptiveColor {
 	return m.theme.Palette.Border
 }
 
-func (m *dashboardModel) logBorderColor() lipgloss.AdaptiveColor {
-	taskIndex := m.selectedTask()
-	if taskIndex < 0 {
+func (m *dashboardModel) detailBorderColor() lipgloss.AdaptiveColor {
+	itemIndex := m.selectedItem()
+	if itemIndex < 0 {
+		if m.phase == dashboardDone && m.result.Status == DashboardFailed {
+			return m.theme.Palette.Error
+		}
 		return m.theme.Palette.Border
 	}
-	switch m.states[taskIndex] {
-	case TaskRunning:
+	switch m.states[itemIndex] {
+	case ItemRunning, ItemChecking:
 		return m.theme.Palette.BorderFocus
-	case TaskSuccess:
+	case ItemReady:
 		return m.theme.Palette.Success
-	case TaskFailed:
+	case ItemCheckFailed, ItemFailed:
 		return m.theme.Palette.Error
-	case TaskWarning:
+	case ItemPending:
 		return m.theme.Palette.Warning
 	default:
 		return m.theme.Palette.Border
 	}
 }
 
-func (m *dashboardModel) logCardTitle() string {
-	taskIndex := m.selectedTask()
-	if taskIndex < 0 {
-		return "任务日志"
+func (m *dashboardModel) detailCardTitle() string {
+	if m.phase != dashboardRunning && m.phase != dashboardDone {
+		return "详情"
 	}
-	label := m.states[taskIndex].Label()
-	if m.canceling {
-		label = "取消中"
+	itemIndex := m.selectedItem()
+	if itemIndex < 0 {
+		return "执行日志"
 	}
-	return "任务日志 · " + label
+	item := m.items[itemIndex]
+	return "日志 · " + item.displayName()
 }
 
 func (m *dashboardModel) footerHints() []KeyHint {
 	nav := []KeyHint{
 		{Key: "↑/↓", Label: "选择"},
-		{Key: "space", Label: "展开/收起"},
+		{Key: "space", Label: "展开"},
+		{Key: "←/→", Label: "分组"},
+	}
+	if !m.checksDone {
+		if m.options.Preview {
+			return append(nav,
+				KeyHint{Key: "检测中", Label: "请稍候"},
+				KeyHint{Key: "esc/q", Label: "退出"},
+			)
+		}
+		return append(nav,
+			KeyHint{Key: "检测中", Label: "请稍候"},
+			KeyHint{Key: "ctrl+c", Label: "取消检测"},
+		)
+	}
+	if m.phase == dashboardReview && m.options.AutoStart {
+		return append(nav, KeyHint{Key: "准备执行", Label: "请稍候"})
 	}
 	switch m.phase {
 	case dashboardPreview:
 		return append(nav,
-			KeyHint{Key: "PgUp/PgDn", Label: "日志"},
+			KeyHint{Key: "PgDn", Label: "详情"},
 			KeyHint{Key: "esc/q", Label: "退出"},
 		)
 	case dashboardReview:
 		return append(nav,
+			KeyHint{Key: "PgDn", Label: "详情"},
 			KeyHint{Key: "enter", Label: "执行"},
 			KeyHint{Key: "esc/q", Label: "取消"},
 		)
@@ -1019,251 +1210,603 @@ type dashboardRowKind int
 
 const (
 	rowApp dashboardRowKind = iota
-	rowSection
-	rowTask
+	rowItem
 )
 
 type dashboardRow struct {
-	kind       dashboardRowKind
-	app        string
-	section    string
-	count      int
-	kindName   string
-	taskIndex  int
-	groupStart int
-	expanded   bool
+	kind   dashboardRowKind
+	app    int
+	item   int
+	expand bool
 }
 
 func (m *dashboardModel) buildRows() []dashboardRow {
-	rows := make([]dashboardRow, 0, len(m.tasks)+4)
-	for index := 0; index < len(m.tasks); {
-		app := displayApp(m.tasks[index])
-		appEnd := index
-		for appEnd < len(m.tasks) && displayApp(m.tasks[appEnd]) == app {
-			appEnd++
-		}
-		appExpanded := m.expandedApps[index]
+	rows := make([]dashboardRow, 0, len(m.items)+len(m.apps))
+	for _, itemRange := range m.ranges {
+		expanded := m.expandedApps[itemRange.app]
 		rows = append(rows, dashboardRow{
-			kind:       rowApp,
-			app:        app,
-			count:      appEnd - index,
-			taskIndex:  -1,
-			groupStart: index,
-			expanded:   appExpanded,
+			kind:   rowApp,
+			app:    itemRange.app,
+			item:   -1,
+			expand: expanded,
 		})
-		if !appExpanded {
-			index = appEnd
+		if !expanded {
 			continue
 		}
-		for sectionStart := index; sectionStart < appEnd; {
-			section := displayGroup(m.tasks[sectionStart])
-			sectionEnd := sectionStart
-			for sectionEnd < appEnd && displayGroup(m.tasks[sectionEnd]) == section {
-				sectionEnd++
-			}
-			sectionExpanded := m.expandedSections[sectionStart]
+		for itemIndex := itemRange.start; itemIndex < itemRange.end; itemIndex++ {
 			rows = append(rows, dashboardRow{
-				kind:       rowSection,
-				app:        app,
-				section:    section,
-				count:      sectionEnd - sectionStart,
-				kindName:   m.tasks[sectionStart].Kind,
-				taskIndex:  -1,
-				groupStart: sectionStart,
-				expanded:   sectionExpanded,
+				kind: rowItem,
+				app:  itemRange.app,
+				item: itemIndex,
 			})
-			if sectionExpanded {
-				for taskIndex := sectionStart; taskIndex < sectionEnd; taskIndex++ {
-					rows = append(rows, dashboardRow{
-						kind:      rowTask,
-						app:       app,
-						section:   section,
-						taskIndex: taskIndex,
-					})
-				}
-			}
-			sectionStart = sectionEnd
 		}
-		index = appEnd
 	}
 	return rows
 }
 
-func (m *dashboardModel) renderTaskList(innerWidth int) []string {
-	if len(m.tasks) == 0 {
-		return []string{m.theme.Muted.Render("没有任务")}
-	}
+func (m *dashboardModel) renderListBody(innerWidth int) []string {
 	rows := m.buildRows()
 	if len(rows) == 0 {
-		return []string{m.theme.Muted.Render("没有任务")}
+		return []string{m.theme.Muted.Render("没有声明的软件包或配置。")}
 	}
-	selectedRow := clamp(m.cursor, 0, len(rows)-1)
-	height := m.taskBody
+	visible := max(1, m.listBody)
 	start := 0
-	if len(rows) > height {
-		start = clamp(selectedRow-height/2, 0, len(rows)-height)
+	if len(rows) > visible {
+		selected := clamp(m.cursor, 0, len(rows)-1)
+		start = clamp(selected-visible/2, 0, len(rows)-visible)
 	}
-	end := min(len(rows), start+height)
+	end := min(len(rows), start+visible)
 	lines := make([]string, 0, end-start)
 	for index := start; index < end; index++ {
 		row := rows[index]
-		selected := index == selectedRow
-		switch row.kind {
-		case rowApp:
-			glyph := "▸"
-			if row.expanded {
-				glyph = "▾"
-			}
-			label := fmt.Sprintf("%s %s (%d)", glyph, row.app, row.count)
-			lines = append(lines, m.renderDashboardRow(label, m.theme.Accent, innerWidth, selected))
-		case rowSection:
-			style := m.kindStyle(row.kindName)
-			glyph := "▸"
-			if row.expanded {
-				glyph = "▾"
-			}
-			label := fmt.Sprintf("  %s %s (%d)", glyph, row.section, row.count)
-			lines = append(lines, m.renderDashboardRow(label, style, innerWidth, selected))
-		case rowTask:
-			lines = append(lines, m.renderTaskRow(row.taskIndex, innerWidth, selected))
+		selected := index == clamp(m.cursor, 0, len(rows)-1)
+		if row.kind == rowApp {
+			lines = append(lines, m.renderAppRow(row.app, innerWidth, selected))
+		} else {
+			lines = append(lines, m.renderItemRow(row.item, innerWidth, selected))
 		}
 	}
 	return lines
 }
 
-func (m *dashboardModel) renderDashboardRow(label string, style lipgloss.Style, innerWidth int, selected bool) string {
-	text := ansi.Truncate(label, innerWidth, "…")
-	if selected {
-		return m.theme.SelectedText.Width(innerWidth).Render(text)
-	}
-	return style.Render(text)
-}
-
-func (m *dashboardModel) renderTaskRow(taskIndex, innerWidth int, selected bool) string {
-	if taskIndex < 0 || taskIndex >= len(m.tasks) {
+func (m *dashboardModel) renderAppRow(appIndex int, innerWidth int, selected bool) string {
+	if appIndex < 0 || appIndex >= len(m.apps) {
 		return ""
 	}
-	task := m.tasks[taskIndex]
-	state := m.states[taskIndex]
-	marker := "    "
-	if selected {
-		marker = "  ❯ "
+	expanded := m.expandedApps[appIndex]
+	glyph := "▸"
+	if expanded {
+		glyph = "▾"
 	}
-	text := fmt.Sprintf("%s%s %s %s", marker, m.stateSymbol(state), task.ID, task.Description)
-	text = ansi.Truncate(text, innerWidth, "…")
-	style := m.taskStateStyle(state)
-	if selected {
-		style = style.Background(m.theme.Palette.AccentSoft).Bold(true)
-		return style.Width(innerWidth).Render(text)
+	appName := strings.TrimSpace(m.apps[appIndex].Name)
+	if appName == "" {
+		appName = "应用"
 	}
-	return style.Render(text)
+	left := glyph + " " + appName
+	summary := m.appSummary(appIndex)
+	leftWidth := innerWidth - ansi.StringWidth(summary) - 1
+	if leftWidth < 4 {
+		leftWidth = 4
+	}
+	left = ansi.Truncate(left, leftWidth, "…")
+	gap := max(1, innerWidth-ansi.StringWidth(left)-ansi.StringWidth(summary))
+	raw := left + strings.Repeat(" ", gap) + summary
+	if selected {
+		return m.theme.SelectedText.Width(innerWidth).Render(padRightWidth(raw, innerWidth))
+	}
+	return m.theme.Accent.Render(left) +
+		m.theme.Muted.Render(strings.Repeat(" ", gap)+summary)
 }
 
-func (m *dashboardModel) stateSymbol(state TaskState) string {
+func (m *dashboardModel) appSummary(appIndex int) string {
+	packages, packagesReady, packagesChecking := 0, 0, false
+	configs, configsReady, configsChecking := 0, 0, false
+	for _, itemRange := range m.ranges {
+		if itemRange.app != appIndex {
+			continue
+		}
+		for itemIndex := itemRange.start; itemIndex < itemRange.end; itemIndex++ {
+			item := m.items[itemIndex]
+			state := m.states[itemIndex]
+			if item.Kind == ItemPackage {
+				packages++
+				if state == ItemChecking {
+					packagesChecking = true
+				} else if state == ItemReady {
+					packagesReady++
+				}
+				continue
+			}
+			if item.Kind == ItemHook {
+				continue
+			}
+			configs++
+			if state == ItemChecking {
+				configsChecking = true
+			} else if state == ItemReady {
+				configsReady++
+			}
+		}
+	}
+	packageValue := strconv.Itoa(packagesReady)
+	if packagesChecking {
+		packageValue = "…"
+	}
+	configValue := strconv.Itoa(configsReady)
+	if configsChecking {
+		configValue = "…"
+	}
+	return fmt.Sprintf(
+		"软件包 %s/%d  配置 %s/%d",
+		packageValue,
+		packages,
+		configValue,
+		configs,
+	)
+}
+
+type dashboardItemColumns struct {
+	indent int
+	gap    int
+	name   int
+	meta   int
+	state  int
+}
+
+func (m *dashboardModel) itemColumns(innerWidth int) dashboardItemColumns {
+	columns := dashboardItemColumns{indent: 4, gap: 2, meta: 6, state: 8}
+	for itemIndex, item := range m.items {
+		columns.meta = max(columns.meta, ansi.StringWidth(item.metaLabel()))
+		columns.state = max(columns.state, ansi.StringWidth(m.stateCell(itemIndex)))
+	}
+	columns.meta = min(columns.meta, 16)
+	columns.state = min(columns.state, 12)
+	fixed := columns.indent + columns.gap*2 + columns.meta + columns.state
+	columns.name = max(4, innerWidth-fixed)
+	if columns.name < 6 {
+		columns.meta = max(4, columns.meta-(6-columns.name))
+		columns.name = max(4, innerWidth-columns.indent-columns.gap*2-columns.meta-columns.state)
+	}
+	return columns
+}
+
+func (m *dashboardModel) renderItemRow(itemIndex int, innerWidth int, selected bool) string {
+	if itemIndex < 0 || itemIndex >= len(m.items) {
+		return ""
+	}
+	item := m.items[itemIndex]
+	columns := m.itemColumns(innerWidth)
+	name := truncateDashboardPath(item.displayName(), columns.name)
+	meta := ansi.Truncate(item.metaLabel(), columns.meta, "…")
+	stateCell := ansi.Truncate(m.stateCell(itemIndex), columns.state, "…")
+
+	indent := strings.Repeat(" ", columns.indent)
+	nameCell := padDashboardCell(name, columns.name)
+	metaCell := padDashboardCell(meta, columns.meta)
+	stateCell = padDashboardCell(stateCell, columns.state)
+	gap := strings.Repeat(" ", columns.gap)
+
+	totalWidth := columns.indent + columns.name + columns.gap + columns.meta + columns.gap + columns.state
+	if totalWidth <= innerWidth {
+		stateCell = padRightWidth(stateCell, columns.state+innerWidth-totalWidth)
+	} else {
+		line := indent + nameCell + gap + metaCell + gap + stateCell
+		line = ansi.Truncate(line, innerWidth, "…")
+		if selected {
+			return m.theme.SelectedText.Width(innerWidth).Render(ansi.Strip(line))
+		}
+		return line
+	}
+
+	if selected {
+		background := m.theme.Palette.AccentSoft
+		selectedText := m.theme.Text.Background(background)
+		selectedMeta := m.theme.Muted.Background(background)
+		selectedState := m.itemStateStyle(m.states[itemIndex]).Background(background)
+		return selectedText.Render(indent+nameCell+gap) +
+			selectedMeta.Render(metaCell+gap) +
+			selectedState.Render(stateCell)
+	}
+	return indent +
+		m.theme.Text.Render(nameCell) +
+		gap +
+		m.theme.Muted.Render(metaCell) +
+		gap +
+		m.itemStateStyle(m.states[itemIndex]).Render(stateCell)
+}
+
+func (m *dashboardModel) stateCell(itemIndex int) string {
+	if itemIndex < 0 || itemIndex >= len(m.items) {
+		return ""
+	}
+	state := m.states[itemIndex]
+	return m.stateGlyph(state) + " " + m.stateLabel(itemIndex, state)
+}
+
+func (m *dashboardModel) stateGlyph(state ItemState) string {
 	switch state {
-	case TaskRunning:
-		return m.spinner.View()
-	case TaskSuccess:
-		return m.theme.Success.Render("✓")
-	case TaskFailed:
-		return m.theme.Error.Render("✗")
-	case TaskSkipped:
-		return m.theme.Skipped.Render("–")
-	case TaskWarning:
-		return m.theme.Warning.Render("!")
+	case ItemChecking, ItemRunning:
+		return ansi.Strip(m.spinner.View())
+	case ItemReady:
+		return "●"
+	case ItemCheckFailed, ItemFailed:
+		return "✕"
+	case ItemUnknown:
+		return "?"
 	default:
-		return m.theme.Muted.Render("○")
+		return "○"
 	}
 }
 
-func (m *dashboardModel) taskStateStyle(state TaskState) lipgloss.Style {
+func (m *dashboardModel) stateLabel(itemIndex int, state ItemState) string {
+	item := m.items[itemIndex]
 	switch state {
-	case TaskRunning:
-		return m.theme.Accent
-	case TaskSuccess:
-		return m.theme.Text
-	case TaskFailed:
-		return m.theme.Error
-	case TaskSkipped:
-		return m.theme.Skipped
-	case TaskWarning:
+	case ItemChecking:
+		return "检测中"
+	case ItemRunning:
+		return item.runningLabel()
+	case ItemReady:
+		return item.readyLabel()
+	case ItemPending:
+		return item.pendingLabel()
+	case ItemUnknown:
+		return "状态未知"
+	case ItemCheckFailed:
+		return "检测失败"
+	default:
+		return item.failedLabel()
+	}
+}
+
+func (m *dashboardModel) itemStateStyle(state ItemState) lipgloss.Style {
+	switch state {
+	case ItemReady:
+		return m.theme.Success
+	case ItemPending:
 		return m.theme.Warning
-	default:
-		return m.theme.Text
-	}
-}
-
-func (m *dashboardModel) kindStyle(kind string) lipgloss.Style {
-	switch kind {
-	case "deploy":
-		return lipgloss.NewStyle().Bold(true).Foreground(m.theme.Palette.Success)
-	case "package_install", "package_observe":
-		return lipgloss.NewStyle().Bold(true).Foreground(m.theme.Palette.Warning)
-	case "package_uninstall", "package_release":
-		return lipgloss.NewStyle().Bold(true).Foreground(m.theme.Palette.Error)
-	case "hook":
-		return lipgloss.NewStyle().Bold(true).Foreground(m.theme.Palette.Accent)
-	case "restore_file":
-		return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#0E7490", Dark: "#67E8F9"})
-	case "checkpoint":
-		return m.theme.Accent
+	case ItemChecking, ItemRunning:
+		return m.theme.Info
+	case ItemCheckFailed, ItemFailed:
+		return m.theme.Error
 	default:
 		return m.theme.Muted
 	}
 }
 
-func (m *dashboardModel) renderLogBody(innerWidth int) []string {
-	lines := make([]string, 0, m.logBody)
-	taskIndex := m.selectedTask()
-	if taskIndex < 0 {
-		if m.err != nil {
-			for _, line := range wrapPlain("错误："+m.err.Error(), innerWidth) {
-				if len(lines) >= m.logBody {
-					break
-				}
-				lines = append(lines, m.theme.Error.Render(ansi.Truncate(line, innerWidth, "…")))
-			}
-		} else if len(m.tasks) > 0 {
-			lines = append(lines, m.theme.Heading.Render("分组已折叠"))
-			lines = append(lines, m.theme.Muted.Render(ansi.Truncate(
-				"按 → 或空格展开，再选择任务查看日志。",
-				innerWidth,
-				"…",
-			)))
-		}
-		return lines
+func (item PlanItem) displayName() string {
+	if name := strings.TrimSpace(item.Name); name != "" {
+		return name
 	}
-	task := m.tasks[taskIndex]
-	lines = append(lines, m.theme.Heading.Render(ansi.Truncate(task.Description, innerWidth, "…")))
-	meta := fmt.Sprintf("%s · %s · [%s]", displayApp(task), displayGroup(task), task.ID)
-	lines = append(lines, m.theme.Muted.Render(ansi.Truncate(meta, innerWidth, "…")))
-	lines = append(lines, m.theme.Divider.Render(strings.Repeat("─", max(1, innerWidth))))
+	if target := strings.TrimSpace(item.Target); target != "" {
+		return compactHomePath(target)
+	}
+	return "—"
+}
 
-	viewportLines := strings.Split(m.viewport.View(), "\n")
-	for _, line := range viewportLines {
-		if len(lines) >= m.logBody {
-			break
+func (item PlanItem) metaLabel() string {
+	if item.Kind == ItemPackage {
+		if manager := strings.TrimSpace(item.Manager); manager != "" {
+			return manager
 		}
+		return "—"
+	}
+	if item.Kind == ItemHook {
+		return "Hook"
+	}
+	mode := strings.TrimSpace(item.Mode)
+	if mode == "" {
+		mode = "symlink"
+	}
+	if item.Encrypted {
+		return mode + " " + dashboardLockGlyph
+	}
+	return mode
+}
+
+var defaultItemLabels = map[ItemKind]ItemLabels{
+	ItemConfig: {
+		Ready:   "已同步",
+		Pending: "待同步",
+		Running: "部署中",
+		Failed:  "部署失败",
+	},
+	ItemPackage: {
+		Ready:   "已安装",
+		Pending: "未安装",
+		Running: "安装中",
+		Failed:  "安装失败",
+	},
+	ItemHook: {
+		Ready:   "已执行",
+		Pending: "待执行",
+		Running: "执行中",
+		Failed:  "执行失败",
+	},
+}
+
+func (item PlanItem) resolvedLabels() ItemLabels {
+	labels, ok := defaultItemLabels[item.Kind]
+	if !ok {
+		labels = defaultItemLabels[ItemConfig]
+	}
+	overrideLabel(&labels.Ready, item.Labels.Ready)
+	overrideLabel(&labels.Pending, item.Labels.Pending)
+	overrideLabel(&labels.Running, item.Labels.Running)
+	overrideLabel(&labels.Failed, item.Labels.Failed)
+	return labels
+}
+
+func overrideLabel(target *string, value string) {
+	if strings.TrimSpace(value) != "" {
+		*target = value
+	}
+}
+
+func (item PlanItem) readyLabel() string {
+	return item.resolvedLabels().Ready
+}
+
+func (item PlanItem) pendingLabel() string {
+	return item.resolvedLabels().Pending
+}
+
+func (item PlanItem) runningLabel() string {
+	return item.resolvedLabels().Running
+}
+
+func (item PlanItem) failedLabel() string {
+	return item.resolvedLabels().Failed
+}
+
+func compactHomePath(path string) string {
+	clean := strings.TrimRight(path, `/\`)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return clean
+	}
+	home = strings.TrimRight(home, `/\`)
+	if clean == home {
+		return "~"
+	}
+	if strings.HasPrefix(clean, home+"/") || strings.HasPrefix(clean, home+`\`) {
+		return "~" + clean[len(home):]
+	}
+	return clean
+}
+
+func (m *dashboardModel) renderDetailBody(innerWidth int) []string {
+	viewportLines := strings.Split(m.viewport.View(), "\n")
+	if len(viewportLines) > m.detailBody {
+		viewportLines = viewportLines[:m.detailBody]
+	}
+	lines := make([]string, 0, m.detailBody)
+	for _, line := range viewportLines {
 		lines = append(lines, ansi.Truncate(line, innerWidth, "…"))
 	}
-	if m.err != nil && m.phase == dashboardDone && m.result.Status == DashboardFailed {
-		// The error is already appended to the failed task log above.
+	for len(lines) < min(1, m.detailBody) {
+		lines = append(lines, "")
 	}
 	return lines
 }
 
-func displayApp(task Task) string {
-	if strings.TrimSpace(task.App) == "" {
-		return "主机级"
+func (m *dashboardModel) detailLines(innerWidth int) []string {
+	row, ok := m.selectedRow()
+	if !ok {
+		return []string{m.theme.Muted.Render("没有可展示的声明。")}
 	}
-	return task.App
+	if row.kind == rowApp {
+		return m.appDetailLines(row.app, innerWidth)
+	}
+	return m.itemDetailLines(row.item, innerWidth)
 }
 
-func displayGroup(task Task) string {
-	if strings.TrimSpace(task.Group) == "" {
-		return "操作"
+func (m *dashboardModel) appDetailLines(appIndex int, innerWidth int) []string {
+	if appIndex < 0 || appIndex >= len(m.apps) {
+		return nil
 	}
-	return task.Group
+	name := strings.TrimSpace(m.apps[appIndex].Name)
+	if name == "" {
+		name = "应用"
+	}
+	lines := []string{
+		m.theme.Heading.Render(ansi.Truncate(name, innerWidth, "…")),
+		m.theme.Text.Render(ansi.Truncate(m.appSummary(appIndex), innerWidth, "…")),
+	}
+	if m.phase == dashboardPreview {
+		lines = append(lines, m.theme.Muted.Render("预览模式不会修改任何文件。"))
+	} else {
+		hint := "使用 ←/→ 折叠或展开当前应用，按空格展开全部；选择条目查看源路径、模式和排除项。"
+		for _, line := range wrapPlain(hint, innerWidth) {
+			lines = append(lines, m.theme.Muted.Render(line))
+		}
+	}
+	return lines
+}
+
+func (m *dashboardModel) itemDetailLines(itemIndex int, innerWidth int) []string {
+	if itemIndex < 0 || itemIndex >= len(m.items) {
+		return nil
+	}
+	item := m.items[itemIndex]
+	lines := []string{
+		m.theme.Heading.Render(ansi.Truncate(item.Kind.String()+" · "+item.displayName(), innerWidth, "…")),
+		m.theme.Muted.Render("状态  ") + m.itemStateStyle(m.states[itemIndex]).Render(m.stateLabel(itemIndex, m.states[itemIndex])),
+	}
+	if item.Kind == ItemPackage {
+		lines = appendDetailField(lines, "管理器", item.Manager, innerWidth, m.theme.Muted, m.theme.Text)
+		if len(item.Args) > 0 {
+			lines = appendDetailField(lines, "参数", strings.Join(item.Args, " "), innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.Note) != "" {
+			lines = appendDetailField(lines, "说明", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+	} else if item.Kind == ItemHook {
+		if strings.TrimSpace(item.Command) != "" {
+			lines = appendDetailField(lines, "命令", item.Command, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.Note) != "" {
+			lines = appendDetailField(lines, "说明", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+	} else {
+		lines = appendDetailField(lines, "模式", item.metaLabel(), innerWidth, m.theme.Muted, m.theme.Text)
+		if item.Encrypted {
+			lines = appendDetailField(lines, "加密", "是", innerWidth, m.theme.Muted, m.theme.Text)
+			if len(item.EncryptedFiles) > 0 {
+				lines = appendDetailField(
+					lines,
+					"加密文件",
+					strings.Join(item.EncryptedFiles, "、"),
+					innerWidth,
+					m.theme.Muted,
+					m.theme.Text,
+				)
+			}
+		} else {
+			lines = appendDetailField(lines, "加密", "否", innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.Source) != "" {
+			lines = appendDetailField(lines, "源", item.Source, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.SourcePath) != "" {
+			lines = appendDetailField(lines, "源路径", item.SourcePath, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.Target) != "" {
+			lines = appendDetailField(lines, "目标", item.Target, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.Permissions) != "" {
+			lines = appendDetailField(lines, "权限", item.Permissions, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if len(item.Excludes) > 0 {
+			lines = appendDetailField(
+				lines,
+				"排除",
+				strings.Join(item.Excludes, "、"),
+				innerWidth,
+				m.theme.Muted,
+				m.theme.Text,
+			)
+		}
+		if strings.TrimSpace(item.Note) != "" {
+			lines = appendDetailField(lines, "说明", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+	}
+	if errorText := strings.TrimSpace(m.errors[itemIndex]); errorText != "" {
+		lines = appendDetailField(lines, "错误", errorText, innerWidth, m.theme.Error, m.theme.Error)
+	}
+	return lines
+}
+
+func appendDetailField(
+	lines []string,
+	label, value string,
+	width int,
+	labelStyle, valueStyle lipgloss.Style,
+) []string {
+	prefix := padRightWidth(label, 8)
+	prefixWidth := ansi.StringWidth(prefix)
+	valueWidth := max(8, width-prefixWidth-1)
+	wrapped := wrapPlain(strings.TrimSpace(value), valueWidth)
+	if len(wrapped) == 0 {
+		wrapped = []string{"—"}
+	}
+	for index, line := range wrapped {
+		if index == 0 {
+			lines = append(lines, labelStyle.Render(prefix+" ")+valueStyle.Render(line))
+		} else {
+			lines = append(lines, strings.Repeat(" ", prefixWidth+1)+valueStyle.Render(line))
+		}
+	}
+	return lines
+}
+
+func (m *dashboardModel) executionLines(innerWidth int) []string {
+	itemIndex := m.selectedItem()
+	if itemIndex < 0 {
+		lines := []string{m.theme.Heading.Render("执行日志")}
+		if m.globalLog != nil && len(m.globalLog.Lines()) > 0 {
+			for _, line := range m.globalLog.Lines() {
+				for _, wrapped := range wrapPlain(line, innerWidth) {
+					lines = append(lines, m.theme.Text.Render(wrapped))
+				}
+			}
+		}
+		if m.canceling {
+			lines = append(lines, m.theme.Warning.Render("正在取消并清理…"))
+		} else if len(lines) == 1 {
+			lines = append(lines, m.theme.Muted.Render("选择软件包或配置查看该项日志。"))
+		}
+		return lines
+	}
+	item := m.items[itemIndex]
+	lines := []string{
+		m.theme.Heading.Render(ansi.Truncate(item.Kind.String()+" · "+item.displayName(), innerWidth, "…")),
+		m.theme.Muted.Render("状态  ") + m.itemStateStyle(m.states[itemIndex]).Render(m.stateLabel(itemIndex, m.states[itemIndex])),
+		m.theme.Divider.Render(strings.Repeat("─", max(1, innerWidth))),
+	}
+	buffer := m.logs[itemIndex]
+	if buffer != nil && len(buffer.Lines()) > 0 {
+		for _, line := range buffer.Lines() {
+			for _, wrapped := range wrapPlain(line, innerWidth) {
+				lines = append(lines, m.theme.Text.Render(wrapped))
+			}
+		}
+		return lines
+	}
+	if m.globalLog != nil && len(m.globalLog.Lines()) > 0 {
+		for _, line := range m.globalLog.Lines() {
+			for _, wrapped := range wrapPlain(line, innerWidth) {
+				lines = append(lines, m.theme.Text.Render(wrapped))
+			}
+		}
+		return lines
+	}
+	if m.canceling {
+		lines = append(lines, m.theme.Warning.Render("正在取消并清理…"))
+		return lines
+	}
+	switch m.states[itemIndex] {
+	case ItemRunning:
+		lines = append(lines, m.theme.Accent.Render("正在执行…"))
+	case ItemPending, ItemUnknown:
+		lines = append(lines, m.theme.Muted.Render("等待执行…"))
+	case ItemFailed, ItemCheckFailed:
+		lines = append(lines, m.theme.Error.Render("执行失败。"))
+	default:
+		lines = append(lines, m.theme.Muted.Render("（无输出）"))
+	}
+	return lines
+}
+
+func padDashboardCell(text string, width int) string {
+	text = ansi.Truncate(text, max(1, width), "…")
+	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
+}
+
+func padRightWidth(text string, width int) string {
+	text = ansi.Truncate(text, max(1, width), "…")
+	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
+}
+
+func truncateDashboardPath(path string, width int) string {
+	if width <= 0 || ansi.StringWidth(path) <= width {
+		return path
+	}
+	if width == 1 {
+		return "…"
+	}
+	trimmed := strings.TrimRight(path, `/\`)
+	if last := strings.LastIndexAny(trimmed, `/\`); last > 0 {
+		tailStart := last
+		if previous := strings.LastIndexAny(trimmed[:last], `/\`); previous >= 0 {
+			tailStart = previous
+		}
+		tail := trimmed[tailStart:]
+		if ansi.StringWidth(tail)+1 < width {
+			prefixWidth := width - ansi.StringWidth(tail) - 1
+			return ansi.Truncate(path, prefixWidth, "") + "…" + tail
+		}
+	}
+	return ansi.Truncate(path, width, "…")
 }
 
 func wrapPlain(text string, width int) []string {
@@ -1278,9 +1821,24 @@ func wrapPlain(text string, width int) []string {
 			continue
 		}
 		line := words[0]
+		if ansi.StringWidth(line) > width {
+			chunks := wrapToken(line, width)
+			if len(chunks) > 0 {
+				result = append(result, chunks[:len(chunks)-1]...)
+				line = chunks[len(chunks)-1]
+			}
+		}
 		for _, word := range words[1:] {
 			if ansi.StringWidth(line)+1+ansi.StringWidth(word) > width {
 				result = append(result, line)
+				if ansi.StringWidth(word) > width {
+					chunks := wrapToken(word, width)
+					if len(chunks) > 0 {
+						result = append(result, chunks[:len(chunks)-1]...)
+						line = chunks[len(chunks)-1]
+						continue
+					}
+				}
 				line = word
 				continue
 			}
@@ -1289,4 +1847,27 @@ func wrapPlain(text string, width int) []string {
 		result = append(result, line)
 	}
 	return result
+}
+
+func wrapToken(token string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var chunks []string
+	var builder strings.Builder
+	currentWidth := 0
+	for _, r := range token {
+		runeWidth := ansi.StringWidth(string(r))
+		if currentWidth > 0 && currentWidth+runeWidth > width {
+			chunks = append(chunks, builder.String())
+			builder.Reset()
+			currentWidth = 0
+		}
+		builder.WriteRune(r)
+		currentWidth += runeWidth
+	}
+	if builder.Len() > 0 {
+		chunks = append(chunks, builder.String())
+	}
+	return chunks
 }

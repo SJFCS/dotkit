@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -10,6 +9,7 @@ import (
 	"dotkit/internal/config"
 	"dotkit/internal/crypto"
 	"dotkit/internal/fsutil"
+	"dotkit/internal/packages"
 	"dotkit/internal/planner"
 	"dotkit/internal/state"
 	"dotkit/internal/tui"
@@ -47,7 +47,7 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 	plan, err := a.buildUnapplyPlan(
 		cfg,
 		store,
-		selection.Owner,
+		selection,
 		force,
 		options.skipPackages,
 		options.skipConfig,
@@ -63,24 +63,32 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 			return err
 		}
 	}
+	if a.useDashboard() {
+		return a.commandUnapplyDashboard(
+			ctx,
+			cfg,
+			store,
+			selection,
+			plan,
+			checkpoint,
+			options,
+		)
+	}
 	if len(plan.Operations) == 0 && checkpoint == nil {
 		(&planner.Plan{}).Print(a.Stdout)
 		return nil
-	}
-	if a.useDashboard() {
-		return a.commandUnapplyDashboard(ctx, cfg, plan, checkpoint, options)
 	}
 	plan.Print(a.Stdout)
 	if dryRun {
 		return nil
 	}
 	if !yes {
-		description := "确认后将恢复目标文件并清理 dotkit 管理的包与状态"
+		description := "确认后将恢复目标文件并卸载所选应用的软件包"
 		if options.skipPackages {
 			description = "确认后只恢复目标文件并保留包状态"
 		}
 		if options.skipConfig {
-			description = "确认后只清理 dotkit 管理的包，不恢复目标文件"
+			description = "确认后只处理软件包，不恢复目标文件"
 		}
 		confirmed, err := a.uiConfirm(
 			"执行撤销计划？",
@@ -96,152 +104,117 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 			return nil
 		}
 	}
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err = state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	if !options.skipConfig {
-		crypt := &crypto.Manager{Settings: cfg.Encryption, State: store, Root: cfg.Root}
-		if err := crypt.Recover(ctx); err != nil {
-			return err
+	return a.runLockedState(ctx, cfg, lockedStateOptions{
+		recoverConfig: !options.skipConfig,
+		save:          true,
+	}, func(store *state.Store, crypt *crypto.Manager) error {
+		for _, operation := range plan.Operations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := a.executeUnapplyOperationWithIO(
+				ctx,
+				cfg,
+				store,
+				operation,
+				a.Stdout,
+				a.Stderr,
+				nil,
+			); err != nil {
+				return err
+			}
 		}
-	}
-	for _, operation := range plan.Operations {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := a.executeUnapplyOperationWithIO(
-			ctx,
-			cfg,
-			store,
-			operation,
-			a.Stdout,
-			a.Stderr,
-		); err != nil {
-			return err
-		}
-	}
-	return store.Save()
+		return nil
+	})
 }
 
 func (a *App) commandUnapplyDashboard(
 	ctx context.Context,
 	cfg *config.Config,
+	store *state.Store,
+	selection *hostSelection,
 	plan *planner.Plan,
 	checkpoint *state.Checkpoint,
 	options unapplyOptions,
 ) error {
-	tasks, refs := buildPlanDashboardTasks(plan, checkpoint)
+	inventory, err := a.buildUnapplyDashboardInventory(
+		cfg,
+		store,
+		selection,
+		plan,
+		checkpoint,
+		options.skipPackages,
+		options.skipConfig,
+	)
+	if err != nil {
+		return err
+	}
 	dashboardOptions := tui.DashboardOptions{
-		Title:     "撤销计划",
+		Title:     "撤销状态",
 		Hosts:     plan.Hosts,
 		Preview:   options.dryRun,
 		AutoStart: options.yes,
 		Input:     a.Stdin,
 		Output:    a.Stdout,
 	}
-	result, err := a.runDashboard(ctx, dashboardOptions, tasks, func(
+	result, err := a.runDashboard(ctx, dashboardOptions, inventory.apps, func(
 		execCtx context.Context,
 		api tui.DashboardExecAPI,
 	) error {
-		return a.executeUnapplyDashboardTasks(execCtx, cfg, checkpoint, options, refs, api)
+		return a.executeUnapplyDashboardTasks(execCtx, cfg, plan, checkpoint, options, inventory, api)
 	})
-	switch result.Status {
-	case tui.DashboardCanceled:
-		fmt.Fprintln(a.Stdout, "已取消。")
-		return nil
-	case tui.DashboardInterrupted:
-		return context.Canceled
-	case tui.DashboardFailed:
-		if err != nil {
-			return err
-		}
-		return errors.New("operation failed")
-	default:
-		return err
-	}
+	return a.dashboardResult(result, err)
 }
 
 func (a *App) executeUnapplyDashboardTasks(
 	ctx context.Context,
 	cfg *config.Config,
+	plan *planner.Plan,
 	checkpoint *state.Checkpoint,
 	options unapplyOptions,
-	refs []applyTaskRef,
+	inventory *dashboardInventory,
 	api tui.DashboardExecAPI,
 ) error {
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err := state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	recoveryIndex := -1
-	if checkpoint != nil {
-		recoveryIndex = 0
-	}
-	if !options.skipConfig {
-		if recoveryIndex >= 0 {
-			api.SetState(recoveryIndex, tui.TaskRunning)
-			writer := api.Writer(recoveryIndex)
-			crypt := &crypto.Manager{
-				Settings: cfg.Encryption,
-				State:    store,
-				Root:     cfg.Root,
-				Stdout:   writer,
-				Stderr:   writer,
-			}
-			if err := crypt.Recover(ctx); err != nil {
-				api.Flush(recoveryIndex)
-				api.SetState(recoveryIndex, tui.TaskFailed)
-				return err
-			}
-			api.Flush(recoveryIndex)
-			api.SetState(recoveryIndex, tui.TaskSuccess)
-		} else {
-			crypt := &crypto.Manager{
-				Settings: cfg.Encryption,
-				State:    store,
-				Root:     cfg.Root,
-			}
-			if err := crypt.Recover(ctx); err != nil {
+	return a.runLockedState(ctx, cfg, lockedStateOptions{save: true}, func(
+		store *state.Store,
+		crypt *crypto.Manager,
+	) error {
+		if !options.skipConfig {
+			if err := a.recoverDashboardEncryption(
+				ctx,
+				cfg,
+				store,
+				crypt,
+				checkpoint,
+				inventory.checkpointIndex,
+				api,
+			); err != nil {
 				return err
 			}
 		}
-	}
-	for index, ref := range refs {
-		if ref.recovery {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		api.SetState(index, tui.TaskRunning)
-		writer := api.Writer(index)
-		err := a.executeUnapplyOperationWithIO(
+		return executeDashboardOperations(
 			ctx,
-			cfg,
-			store,
-			ref.operation,
-			writer,
-			writer,
+			inventory,
+			plan.Operations,
+			api,
+			func(
+				operationCtx context.Context,
+				operation planner.Operation,
+				writer io.Writer,
+				interactiveHook interactiveHookFunc,
+			) error {
+				return a.executeUnapplyOperationWithIO(
+					operationCtx,
+					cfg,
+					store,
+					operation,
+					writer,
+					writer,
+					interactiveHook,
+				)
+			},
 		)
-		api.Flush(index)
-		if err != nil {
-			api.SetState(index, tui.TaskFailed)
-			return err
-		}
-		api.SetState(index, tui.TaskSuccess)
-	}
-	return store.Save()
+	})
 }
 
 func (a *App) executeUnapplyOperationWithIO(
@@ -250,14 +223,29 @@ func (a *App) executeUnapplyOperationWithIO(
 	store *state.Store,
 	operation planner.Operation,
 	out, errOut io.Writer,
+	interactiveHook interactiveHookFunc,
 ) error {
 	switch operation.Kind {
 	case planner.RestoreFile:
 		return a.executeRestoreFile(cfg, store, operation)
+	case planner.Hook:
+		_, err := a.executeHookOperation(
+			ctx,
+			cfg,
+			store,
+			operation,
+			out,
+			errOut,
+			interactiveHook,
+		)
+		return err
 	case planner.PackageUninstall:
 		fmt.Fprintf(out, "→ %s\n", operation.Description)
 		return a.executePackageUninstallWithIO(ctx, cfg, store, operation, out, errOut)
 	case planner.PackageRelease:
+		if operation.Description != "" {
+			fmt.Fprintf(out, "→ %s\n", operation.Description)
+		}
 		return a.executePackageRelease(store, operation)
 	default:
 		return fmt.Errorf("unsupported unapply operation %s", operation.Kind)
@@ -267,22 +255,24 @@ func (a *App) executeUnapplyOperationWithIO(
 func (a *App) buildUnapplyPlan(
 	cfg *config.Config,
 	store *state.Store,
-	owner string,
+	selection *hostSelection,
 	force bool,
 	skipPackages, skipConfig bool,
 ) (*planner.Plan, error) {
 	plan := &planner.Plan{}
+	owner := selection.Owner
+	fileOperations := map[string][]planner.Operation{}
 	if !skipConfig {
 		var targets []string
 		for target, record := range store.Data.Files {
-			if contains(record.Owners, owner) {
+			if state.HasOwner(record.Owners, owner) {
 				targets = append(targets, target)
 			}
 		}
 		sort.Strings(targets)
 		for _, target := range targets {
 			record := store.Data.Files[target]
-			otherOwners := without(record.Owners, owner)
+			otherOwners := state.RemoveOwner(record.Owners, owner)
 			if len(otherOwners) > 0 && !force {
 				return nil, fmt.Errorf("target %s is shared by other hosts/applications; pass --force to backup and remove it", target)
 			}
@@ -308,7 +298,7 @@ func (a *App) buildUnapplyPlan(
 			if force {
 				description += "（先备份当前内容）"
 			}
-			plan.Operations = append(plan.Operations, planner.Operation{
+			fileOperations[record.App] = append(fileOperations[record.App], planner.Operation{
 				ID:          planner.StableID(planner.RestoreFile, target),
 				Kind:        planner.RestoreFile,
 				Description: description,
@@ -316,37 +306,132 @@ func (a *App) buildUnapplyPlan(
 				Source:      record.Source,
 				Target:      target,
 				Rule:        record.Rule,
+				Mode:        record.Mode,
+				Permissions: record.Permissions,
 				Backup:      record.Backup,
 				SecretCopy:  record.SecretCopy,
 				Force:       force,
 			})
 		}
 	}
+	packageOperations := map[string][]planner.Operation{}
 	if !skipPackages {
-		for _, record := range sortedPackageRecords(store.Data.Packages, owner) {
-			remaining := without(record.Owners, owner)
-			key := state.PackageKey(record.Manager, record.Package)
-			if len(remaining) > 0 || !record.InstalledByDotkit {
-				plan.Operations = append(plan.Operations, planner.Operation{
-					ID:          planner.StableID(planner.PackageRelease, key+":"+owner),
-					Kind:        planner.PackageRelease,
-					Description: fmt.Sprintf("移除包引用 %s:%s（保留软件包）", record.Manager, record.Package),
-					Host:        owner,
-					Manager:     record.Manager,
-					Package:     record.Package,
+		type plannedPackage struct {
+			manager string
+			pkg     string
+			app     string
+			args    []string
+			record  *state.PackageRecord
+		}
+		planned := map[string]*plannedPackage{}
+		for key, record := range store.Data.Packages {
+			if !state.HasOwner(record.Owners, owner) {
+				continue
+			}
+			planned[key] = &plannedPackage{
+				manager: record.Manager,
+				pkg:     record.Package,
+				args:    append([]string(nil), record.Args...),
+				record:  record,
+			}
+		}
+		platform := a.platform()
+		for _, app := range selection.Applications {
+			packageSelection, err := packages.SelectForApp(cfg, app, platform, a.PackageAPI)
+			if err != nil {
+				return nil, err
+			}
+			if packageSelection == nil {
+				continue
+			}
+			for _, declaration := range packageSelection.Declarations {
+				key := state.PackageKey(packageSelection.Manager, declaration.Package)
+				record := store.Data.Packages[key]
+				if record != nil &&
+					len(record.Owners) > 0 &&
+					!state.HasOwner(record.Owners, owner) {
+					continue
+				}
+				entry := planned[key]
+				if entry == nil {
+					entry = &plannedPackage{
+						manager: packageSelection.Manager,
+						pkg:     declaration.Package,
+						app:     app.Name,
+						args:    append([]string(nil), declaration.Args...),
+					}
+					planned[key] = entry
+				}
+				if entry.app == "" {
+					entry.app = app.Name
+				}
+				if record != nil {
+					entry.record = record
+					if entry.args == nil {
+						entry.args = append([]string(nil), record.Args...)
+					}
+				}
+			}
+		}
+		keys := make([]string, 0, len(planned))
+		for key := range planned {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			entry := planned[key]
+			if entry.record != nil &&
+				len(state.RemoveOwner(entry.record.Owners, owner)) > 0 {
+				packageOperations[entry.app] = append(packageOperations[entry.app], planner.Operation{
+					ID:   planner.StableID(planner.PackageRelease, key+":"+owner),
+					Kind: planner.PackageRelease,
+					Description: fmt.Sprintf(
+						"解除软件包 %s（%s）的本机管理记录（仍被其他主机或应用引用，保留不卸载）",
+						entry.pkg,
+						entry.manager,
+					),
+					Host:    owner,
+					App:     entry.app,
+					Manager: entry.manager,
+					Package: entry.pkg,
 				})
 				continue
 			}
-			plan.Operations = append(plan.Operations, planner.Operation{
+			packageOperations[entry.app] = append(packageOperations[entry.app], planner.Operation{
 				ID:          planner.StableID(planner.PackageUninstall, key),
 				Kind:        planner.PackageUninstall,
-				Description: fmt.Sprintf("卸载 dotkit 安装且不再引用的包 %s:%s", record.Manager, record.Package),
+				Description: fmt.Sprintf("卸载软件包 %s（%s）", entry.pkg, entry.manager),
 				Host:        owner,
-				Manager:     record.Manager,
-				Package:     record.Package,
-				Args:        record.Args,
+				App:         entry.app,
+				Manager:     entry.manager,
+				Package:     entry.pkg,
+				Args:        append([]string(nil), entry.args...),
 			})
 		}
+	}
+	for _, app := range selection.Applications {
+		plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "pre_uninstall", owner)...)
+		plan.Operations = append(plan.Operations, fileOperations[app.Name]...)
+		plan.Operations = append(plan.Operations, packageOperations[app.Name]...)
+		plan.Operations = append(plan.Operations, a.hookOperations(cfg, app, "post_uninstall", owner)...)
+		delete(fileOperations, app.Name)
+		delete(packageOperations, app.Name)
+	}
+	leftovers := map[string]bool{}
+	for appName := range fileOperations {
+		leftovers[appName] = true
+	}
+	for appName := range packageOperations {
+		leftovers[appName] = true
+	}
+	leftoverNames := make([]string, 0, len(leftovers))
+	for appName := range leftovers {
+		leftoverNames = append(leftoverNames, appName)
+	}
+	sort.Strings(leftoverNames)
+	for _, appName := range leftoverNames {
+		plan.Operations = append(plan.Operations, fileOperations[appName]...)
+		plan.Operations = append(plan.Operations, packageOperations[appName]...)
 	}
 	return plan, nil
 }
@@ -392,23 +477,4 @@ func (a *App) executeRestoreFile(
 	}
 	delete(store.Data.Files, operation.Target)
 	return store.Save()
-}
-
-func contains(values []string, wanted string) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
-}
-
-func without(values []string, unwanted string) []string {
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		if value != unwanted {
-			result = append(result, value)
-		}
-	}
-	return result
 }

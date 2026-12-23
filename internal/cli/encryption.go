@@ -68,55 +68,42 @@ func (a *App) commandEncryptDecrypt(action string, options encryptionOptions, in
 	if options.dryRun {
 		return nil
 	}
-	lock, err := state.AcquireLock(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	defer lock.Release()
-	store, err := state.Open(cfg.StateDir())
-	if err != nil {
-		return err
-	}
-	crypt := &crypto.Manager{
-		Settings: cfg.Encryption,
-		State:    store,
-		Root:     cfg.Root,
-		Stdout:   a.Stdout,
-		Stderr:   a.Stderr,
-	}
 	ctx := a.context()
-	if err := crypt.Recover(ctx); err != nil {
-		return err
-	}
-	for _, target := range selected {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if action == "encrypt" {
-			if len(inputs) > 0 {
-				if target.Encrypted {
-					if _, err := config.EnsureEncryptionRule(cfg, target.Path); err != nil {
+	return a.runLockedState(ctx, cfg, lockedStateOptions{
+		recoverConfig: true,
+		stdout:        a.Stdout,
+		stderr:        a.Stderr,
+	}, func(_ *state.Store, crypt *crypto.Manager) error {
+		for _, target := range selected {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if action == "encrypt" {
+				if len(inputs) > 0 {
+					if target.Encrypted {
+						if _, err := config.EnsureEncryptionRule(cfg, target.Path); err != nil {
+							return err
+						}
+						continue
+					}
+					if err := crypt.EncryptWithBeforeReplace(ctx, target.Path, target.Path, func() error {
+						_, err := config.EnsureEncryptionRule(cfg, target.Path)
+						return err
+					}); err != nil {
 						return err
 					}
-					continue
-				}
-				if err := crypt.EncryptWithBeforeReplace(ctx, target.Path, target.Path, func() error {
-					_, err := config.EnsureEncryptionRule(cfg, target.Path)
-					return err
-				}); err != nil {
+				} else if err := crypt.Encrypt(ctx, target.Path, target.Path); err != nil {
 					return err
 				}
-			} else if err := crypt.Encrypt(ctx, target.Path, target.Path); err != nil {
-				return err
+			} else {
+				if err := crypt.Decrypt(ctx, target.Path, target.Path); err != nil {
+					return err
+				}
 			}
-		} else {
-			if err := crypt.Decrypt(ctx, target.Path, target.Path); err != nil {
-				return err
-			}
+			fmt.Fprintf(a.Stdout, "→ %s\n", target.Path)
 		}
-		fmt.Fprintf(a.Stdout, "→ %s\n", target.Path)
-	}
-	return nil
+		return nil
+	})
 }
 
 func (a *App) encryptionTargets(

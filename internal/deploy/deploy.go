@@ -33,7 +33,7 @@ type templateData struct {
 }
 
 func (e *Engine) DeployRule(ctx context.Context, operation planner.Operation) error {
-	source := config.ResolveSource(e.Config, operation.Source)
+	source := e.Config.ResolveSourcePath(operation.Source)
 	sourceInfo, err := os.Lstat(source)
 	if err != nil {
 		return fmt.Errorf("config source %s: %w", source, err)
@@ -46,7 +46,7 @@ func (e *Engine) DeployRule(ctx context.Context, operation planner.Operation) er
 	if err != nil {
 		return err
 	}
-	target := config.ResolveTarget(operation.Target)
+	target := e.Config.ResolveTargetPath(operation.Target)
 	if sourceInfo.IsDir() {
 		return e.deployDirectory(ctx, operation, source, target, mode, fileMode)
 	}

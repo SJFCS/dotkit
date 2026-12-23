@@ -43,10 +43,13 @@ host: alice-macbook
 直接运行 `dotkit init` 会通过 Charm Huh 交互界面选择“本地初始化”或“从 Git 仓库拉取”；选择 Git 后继续输入仓库地址。非交互执行时可以显式指定：
 
 ```bash
+dotkit init --print-config
 dotkit init --mode local
 dotkit init --mode git --url https://github.com/example/dotfiles.git
 dotkit init --mode git --branch main --url https://github.com/example/dotfiles.git
 ```
+
+`dotkit init --print-config` 只把初始化使用的默认 YAML 输出到标准输出，不创建目录、不写入全局 `workdir`，也不启动交互流程。
 
 本地或 Git 初始化成功后都会写入全局 `workdir`。拉取或校验失败时不写入或修改全局 `workdir`。
 
@@ -64,7 +67,7 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `dotkit init [--dir PATH] [--mode local\|git] [--url URL] [--branch BRANCH]`                      | 选择 local 或 git 模式初始化仓库           |
 | `dotkit apply [-f HOST.yaml] [--skip-packages\|--skip-config] [--dry-run] [--yes]` | 解析、展示并确认执行计划 |
-| `dotkit unapply [-f HOST.yaml] [--skip-packages\|--skip-config] [--force] [--dry-run] [--yes]` | 撤销 apply：恢复 dotfile，清理包引用、dotkit 安装的包和状态 |
+| `dotkit unapply [-f HOST.yaml] [--skip-packages\|--skip-config] [--force] [--dry-run] [--yes]` | 撤销 apply：恢复 dotfile，并默认卸载所选应用声明的软件包 |
 | `dotkit add SOURCE [--name NAME] [--mode MODE] [--permissions 0755] [--replace]` | 登记 dotfile；`--replace` 仅部署该 dotfile |
 | `dotkit edit PATH`                                                               | 编辑已登记的源文件                         |
 | `dotkit encrypt [PATH...]`                                                       | 原地加密明文文件并自动更新加密规则         |
@@ -73,22 +76,33 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 
 未传 `-f` 时，`apply/unapply` 根据当前 `user`、`os`、`distro`、`hostname`、`arch` 匹配 `hosts` 配置。显式传入 `-f` 时不重新判断主机条件。
 
-`apply` 和 `unapply` 默认展示带有稳定 ID 的计划并要求确认；`--dry-run` 只展示计划，不创建状态目录或修改文件。执行失败默认立即停止，不承诺回滚已完成的包安装或 Hook；修复问题后重跑会根据当前状态重新生成计划。
+`apply` 和 `unapply` 默认展示声明状态并要求确认；`--dry-run` 完成检测后退出，不创建状态目录或修改文件。执行失败默认立即停止，不承诺回滚已完成的包安装或 Hook；修复问题后重跑会根据当前状态重新生成计划。
 
-在终端中使用 `apply` 或 `unapply` 时，计划和任务日志显示在 Bubble Tea 面板中。任务按应用、操作类型、任务三级组织并默认折叠，顺序与计划一致：
+在终端中使用 `apply` 或 `unapply` 时，Bubble Tea 面板会立即按应用分组显示声明并默认折叠，同时在后台检测状态。软件包使用 `commands.installed` 的退出码判断是否已安装，配置复用部署规则判断是否已同步；已安装的软件包和已同步的配置仍保留在总览中，但不会重复执行：
 
-- `↑/↓` 或 `j/k` 选择分组或任务；
-- `空格`、`→` 或 `l` 展开，`←` 或 `h` 收起；
-- 审查阶段按 `Enter` 执行，`Esc` 或 `q` 取消，不会因展开操作误触发执行；
-- 执行中的任务会自动展开并定位，`PgUp/PgDn` 查看该任务日志；
-- `Ctrl+C` 取消当前任务及后续操作；再次按下可强制退出；
-- `--yes` 跳过审查直接执行，`--dry-run` 只预览折叠计划。
+- 应用摘要同时显示 `软件包 已安装数/总数` 和 `配置 已同步数/总数`；对应类别仍在检测时显示 `…/总数`；
+- 展开后按实际执行顺序列出当前应用的全部条目：`apply` 为 `pre_install` Hook、软件包、配置、`post_install` Hook；`unapply` 为 `pre_uninstall` Hook、配置恢复、软件包卸载、`post_uninstall` Hook。`unapply` 即使没有可执行操作也保留声明，无需恢复的配置显示“已恢复”，无需卸载的软件包显示“已卸载”，仍由其他主机或应用引用时显示“已保留”；
+- 软件包行按 `包名`、`管理器`、`状态` 排列，配置行按 `目标路径`、`模式`、`状态` 排列，Hook 行按 `阶段`、`Hook`、`状态` 排列，状态始终在最后一列；底部详情会显示 Hook 的实际命令；
+- 目标路径在主列表中使用 `~/` 缩写；选中后在底部详情中显示仓库源路径、完整绝对路径、权限、排除项和具体加密文件；
+- 加密只适用于 `copy` 或 `template` 模式，使用 Nerd Font 锁字符 ``（`U+F13E`）标记；目录规则内任一文件加密时，在该规则行显示锁；
+- 绿色表示 `已安装`、`已同步` 或 `已执行`，黄色表示 `未安装`、`待同步` 或 `待执行`，蓝色动态指示 `检测中`、`安装中`、`部署中` 或 `执行中`，红色表示对应失败状态，灰色表示 `状态未知`。
+- Hook 执行结束后会把阶段、命令、执行时间及成功或失败信息写入状态文件；再次打开面板时，最近执行成功的 Hook 显示“已执行”，失败的 Hook 保留待执行状态并在详情中显示上次错误；
 
-输出不是终端或 `TERM=dumb` 时自动退回纯文本计划和日志，不输出全屏控制序列。交互式 Hook 会暂时交还终端给子进程，结束后恢复任务面板。
+交互按键：
 
-`--skip-packages` 跳过包检查、安装、引用移除和卸载；`apply` 使用它时只处理配置与部署 Hook，`unapply` 使用它时只恢复配置并保留包状态。`--skip-config` 跳过配置部署、恢复和部署 Hook，只处理包。两项不能同时使用。
+- `↑/↓` 或 `j/k` 选择分组或条目；
+- `空格` 展开全部应用分组；
+- `→` 或 `l` 展开当前应用，`←` 或 `h` 收起当前应用并定位到分组行；
+- 检测期间可以展开和选择，但 `Enter` 执行保持禁用；
+- 检测完成后按 `Enter` 执行，`Esc` 或 `q` 取消；`--yes` 会在检测完成后自动执行，`--dry-run` 在检测完成后退出；
+- 执行中的条目会自动展开并定位，底部切换为该条目的日志；审查阶段底部显示选中项详情，`PgUp/PgDn` 可滚动详情或日志；
+- `Ctrl+C` 在检测阶段取消检测，在执行阶段取消当前子进程及后续操作，并等待清理完成后退出面板。
 
-执行软件包、Hook 或加密步骤期间按 `Ctrl+C` 会取消当前子进程、停止后续操作并正常释放锁；已完成的步骤会保留，重新运行会重新检查现状并继续未完成部分。再次按 `Ctrl+C` 可强制退出。
+输出不是终端或 `TERM=dumb` 时自动退回纯文本计划和日志，不输出全屏控制序列。交互式 Hook 会暂时交还终端给子进程，结束后恢复状态面板。
+
+`--skip-packages` 跳过包检查、安装和卸载；`apply` 使用它时只处理配置，`unapply` 使用它时只恢复配置并保留软件包。`--skip-config` 跳过配置部署与恢复，只处理软件包。两项不能同时使用；`pre_install`/`post_install` 或 `pre_uninstall`/`post_uninstall` 仍会包裹对应命令剩下的实际阶段。
+
+执行软件包、Hook 或加密步骤期间按 `Ctrl+C` 会取消当前子进程、停止后续操作并正常释放锁；已完成的步骤会保留，重新运行会重新检查现状并继续未完成部分。
 
 重复 `apply` 时，已与期望状态一致的配置部署不会进入计划，也不会重复创建链接、写入文件或备份：`symlink` 比较链接目标，`copy`/`template` 比较内容与权限，加密 `copy` 还会比较密文摘要和明文目标。加密 `template` 无法在 dry-run 阶段无副作用地验证渲染结果，因此每次都会重新部署。
 
@@ -163,7 +177,7 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 | ------------- | ------------------------------------------------------------------------------ |
 | `source`      | 仓库内文件或目录，相对于仓库根目录；不要求位于 `.configs/<应用名>`             |
 | `mode`        | `symlink`（默认）、`copy` 或 `template`                                        |
-| `targets`     | 平台到目标路径的映射；支持 `~` 和 `${ENV}`                                     |
+| `targets`     | 平台到目标路径的映射；支持 `~` 和 `${ENV}`，相对路径相对于仓库根目录           |
 | `encrypt`     | 该源按密文处理；仅支持 `copy` 和 `template`，不能是 `symlink`                  |
 | `exclude`     | 目录源内不部署的相对路径列表，可用于把加密文件拆到单独规则                      |
 | `permissions` | 八进制权限，如 `"0644"`、`"0755"`；仅用于 `copy` 和 `template`                 |
@@ -258,29 +272,38 @@ package_managers:
 
 未配置 `commands.installed` 时，dotkit 每次执行幂等安装命令，并把漂移状态标记为未知。由于无法确认包是否由 dotkit 首次安装，这种记录不会在 `unapply` 时自动卸载。
 
-计划生成阶段会实际执行已配置的安装检查：退出码 `0` 时只登记包引用，`1` 时生成安装任务；检查命令缺失时保持“状态未知”，不把猜测写成已安装或未安装。
+检测阶段会实际执行已配置的安装检查：退出码 `0` 时显示“已安装”并在执行阶段记录所有权，`1` 时显示“未安装”并按需生成安装操作；检查命令缺失时显示“状态未知”，执行时使用幂等安装，不把猜测写成已安装或未安装。
 
-apply 的执行顺序为：`pre_install` Hook、包安装、`post_install` Hook、`pre_deploy` Hook、配置部署、`post_deploy` Hook。
+`init` 生成的新配置会为 `brew`、`pacman`、`scoop` 和 `npm` 预置 `commands.installed`。`winget` 的 `list` 退出码不能可靠区分“已安装”和“未找到”，因此没有伪造一个检测命令；使用 `winget` 时需要通过脚本或后续批量检测适配器提供可靠结果。
+
+`apply` 的执行顺序为：`pre_install` Hook、包安装与配置部署、`post_install` Hook。`unapply` 的执行顺序为：`pre_uninstall` Hook、配置恢复与包卸载、`post_uninstall` Hook。
 
 ## Hook
 
-Hook 是唯一允许通过系统 Shell 执行的部分：
+Hook 只支持四个生命周期阶段：`pre_install`、`post_install`、`pre_uninstall`、`post_uninstall`，不再为包和配置分别维护重复的 `pre_deploy`/`post_deploy`：
 
 ```yaml
-hooks:
-  pre_install:
-    - run: ./.dotkit/hooks/example/pre-install.sh
-      interactive: true
-      timeout: 30s
-      working_dir: ~/.config
-      env:
-        EXAMPLE: value
-  post_deploy:
-    - run: defaults write com.example.app ExampleKey -bool true
-      continue_on_error: true
+- name: app
+  hooks:
+    pre_install:
+      - run: ./.dotkit/hooks/example/pre-install.sh
+        interactive: true
+        timeout: 30s
+        working_dir: ~/.config
+        env:
+          EXAMPLE: value
+    post_install:
+      - run: defaults write com.example.app ExampleKey -bool true
+        continue_on_error: true
+    pre_uninstall:
+      - run: ./.dotkit/hooks/example/pre-uninstall.sh
+    post_uninstall:
+      - run: ./.dotkit/hooks/example/post-uninstall.sh
 ```
 
-默认工作目录是仓库根目录，默认超时为 `60s`。`working_dir` 支持 `~`，相对路径相对于仓库根目录。`continue_on_error: true` 只跳过当前失败的 Hook；默认失败立即停止。
+默认工作目录是仓库根目录，默认超时为 `60s`。`working_dir` 支持 `~`，相对路径相对于仓库根目录。`run` 以 `./` 或 `../` 开头且指向仓库内脚本时，脚本位置按仓库根目录解析，脚本自身仍以 `working_dir` 作为当前目录执行，因此修改 `working_dir` 不会导致仓库 Hook 返回 127。`continue_on_error: true` 只跳过当前失败的 Hook；默认失败立即停止。
+
+每次 Hook 执行都会把最近结果写入 `.dotkit/.state/state.yaml`，记录应用、阶段、命令、执行时间、是否成功及错误信息。`continue_on_error` 跳过失败并继续执行时也会保留该失败记录；后续 TUI 会读取这些记录展示上次执行状态。
 
 ## 加密
 
@@ -439,8 +462,10 @@ dotkit unapply -f .dotkit/hosts/macbook.yaml --force --yes
 ```
 
 - `unapply` 是 `apply` 的逆向操作。
-- 只恢复或移除 dotfile、移除包引用，并卸载由 dotkit 安装且不再被其他主机/应用引用的包。
-- `--skip-packages` 只恢复配置并保留包状态；`--skip-config` 只清理包，不恢复配置。
+- 默认同时恢复或移除 dotfile，并卸载所选应用声明的软件包，不再区分软件包是否由 dotkit 安装。即使状态文件中没有包记录，也会根据当前选中的应用声明生成卸载计划。
+- 仍被其他主机或应用引用的共享包不会卸载，只解除本机管理记录；界面显示“已解除管理”并说明原因。
+- TUI 始终展示所选应用的完整声明；没有部署记录或没有需要执行的操作时，配置显示“已恢复”，软件包显示“已卸载”，共享项显示“已保留”，不会从列表中消失。
+- `--skip-packages` 只恢复配置并保留软件包；`--skip-config` 只卸载软件包，不恢复配置。
 - 不删除应用声明、主机声明或仓库源文件，不修改 `applications/` 和 `hosts/`。
 - 目标被其他主机共享或部署后被用户修改时默认拒绝；`--force` 先把当前内容备份到状态目录，再执行移除或恢复。
 - 若部署前存在原文件，会从状态目录中的备份恢复；否则移除 dotkit 创建的目标。
@@ -452,6 +477,7 @@ dotkit unapply -f .dotkit/hosts/macbook.yaml --force --yes
 - 运行锁；
 - 文件所有权、部署模式和内容摘要；
 - 包所有权、引用主机和来源；
+- Hook 最近一次执行阶段、命令、时间、成功状态及错误信息；
 - 部署前备份；
 - 加密操作检查点。
 

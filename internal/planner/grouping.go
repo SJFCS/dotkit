@@ -52,18 +52,17 @@ func OperationApp(operation Operation) string {
 	return operation.App
 }
 
-// OperationGroupName returns the operation type label used by plan rendering
-// and the interactive task dashboard.
+// OperationGroupName returns the operation type label used by plan rendering.
 func OperationGroupName(operation Operation) string {
 	switch operation.Kind {
 	case PackageInstall:
 		return "软件包安装"
 	case PackageObserve:
-		return "软件包登记"
+		return "软件包检查"
 	case PackageUninstall:
 		return "软件包卸载"
 	case PackageRelease:
-		return "包引用清理"
+		return "软件包保留"
 	case Deploy:
 		return "配置部署"
 	case RestoreFile:

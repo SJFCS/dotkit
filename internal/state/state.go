@@ -43,10 +43,20 @@ type PackageRecord struct {
 	DriftUnknown      bool     `yaml:"drift_unknown,omitempty"`
 }
 
+type HookRecord struct {
+	App        string `yaml:"app,omitempty"`
+	Phase      string `yaml:"phase,omitempty"`
+	Run        string `yaml:"run,omitempty"`
+	ExecutedAt string `yaml:"executed_at,omitempty"`
+	Succeeded  bool   `yaml:"succeeded"`
+	Error      string `yaml:"error,omitempty"`
+}
+
 type Data struct {
 	Version  int                       `yaml:"version"`
 	Files    map[string]*FileRecord    `yaml:"files"`
 	Packages map[string]*PackageRecord `yaml:"packages"`
+	Hooks    map[string]*HookRecord    `yaml:"hooks,omitempty"`
 }
 
 type Checkpoint struct {
@@ -72,6 +82,7 @@ func Open(dir string) (*Store, error) {
 			Version:  currentVersion,
 			Files:    map[string]*FileRecord{},
 			Packages: map[string]*PackageRecord{},
+			Hooks:    map[string]*HookRecord{},
 		},
 	}
 	path := filepath.Join(dir, "state.yaml")
@@ -90,6 +101,9 @@ func Open(dir string) (*Store, error) {
 	}
 	if store.Data.Packages == nil {
 		store.Data.Packages = map[string]*PackageRecord{}
+	}
+	if store.Data.Hooks == nil {
+		store.Data.Hooks = map[string]*HookRecord{}
 	}
 	if store.Data.Version == 0 {
 		store.Data.Version = currentVersion
@@ -170,8 +184,20 @@ func AddOwner(owners []string, owner string) []string {
 	return owners
 }
 
+func HasOwner(owners []string, owner string) bool {
+	if owner == "" {
+		return false
+	}
+	for _, existing := range owners {
+		if existing == owner {
+			return true
+		}
+	}
+	return false
+}
+
 func RemoveOwner(owners []string, owner string) []string {
-	result := owners[:0]
+	result := make([]string, 0, len(owners))
 	for _, existing := range owners {
 		if existing != owner {
 			result = append(result, existing)
@@ -234,6 +260,21 @@ func (s *Store) RemovePackageOwner(manager, pkg, owner string) *PackageRecord {
 	}
 	record.Owners = RemoveOwner(record.Owners, owner)
 	return record
+}
+
+func (s *Store) RecordHook(id, app, phase, run string, succeeded bool, message string) error {
+	if s.Data.Hooks == nil {
+		s.Data.Hooks = map[string]*HookRecord{}
+	}
+	s.Data.Hooks[id] = &HookRecord{
+		App:        app,
+		Phase:      phase,
+		Run:        run,
+		ExecutedAt: time.Now().UTC().Format(time.RFC3339),
+		Succeeded:  succeeded,
+		Error:      message,
+	}
+	return s.Save()
 }
 
 type Lock struct {

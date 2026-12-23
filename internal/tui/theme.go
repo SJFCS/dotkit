@@ -12,6 +12,7 @@ import (
 type Palette struct {
 	Accent      lipgloss.AdaptiveColor
 	AccentSoft  lipgloss.AdaptiveColor
+	Info        lipgloss.AdaptiveColor
 	Success     lipgloss.AdaptiveColor
 	Warning     lipgloss.AdaptiveColor
 	Error       lipgloss.AdaptiveColor
@@ -30,6 +31,7 @@ func DefaultPalette() Palette {
 	return Palette{
 		Accent:      lipgloss.AdaptiveColor{Light: "#4F46E5", Dark: "#A79BFF"},
 		AccentSoft:  lipgloss.AdaptiveColor{Light: "#EEEAFE", Dark: "#2E2A4F"},
+		Info:        lipgloss.AdaptiveColor{Light: "#2563EB", Dark: "#60A5FA"},
 		Success:     lipgloss.AdaptiveColor{Light: "#18794E", Dark: "#7CE0A7"},
 		Warning:     lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#FFD166"},
 		Error:       lipgloss.AdaptiveColor{Light: "#C4314B", Dark: "#FF8C9A"},
@@ -55,6 +57,7 @@ type Theme struct {
 	Text             lipgloss.Style
 	Muted            lipgloss.Style
 	Accent           lipgloss.Style
+	Info             lipgloss.Style
 	Success          lipgloss.Style
 	Warning          lipgloss.Style
 	Error            lipgloss.Style
@@ -85,6 +88,7 @@ func DefaultTheme() Theme {
 		Text:             lipgloss.NewStyle().Foreground(p.Text),
 		Muted:            lipgloss.NewStyle().Foreground(p.Muted),
 		Accent:           lipgloss.NewStyle().Bold(true).Foreground(p.Accent),
+		Info:             lipgloss.NewStyle().Bold(true).Foreground(p.Info),
 		Success:          lipgloss.NewStyle().Bold(true).Foreground(p.Success),
 		Warning:          lipgloss.NewStyle().Bold(true).Foreground(p.Warning),
 		Error:            lipgloss.NewStyle().Bold(true).Foreground(p.Error),

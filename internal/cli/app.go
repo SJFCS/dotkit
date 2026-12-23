@@ -24,7 +24,7 @@ import (
 type dashboardFunc func(
 	ctx context.Context,
 	options tui.DashboardOptions,
-	tasks []tui.Task,
+	apps []tui.PlanApp,
 	executor tui.DashboardExecutor,
 ) (tui.DashboardResult, error)
 
@@ -188,13 +188,13 @@ func (a *App) useDashboard() bool {
 func (a *App) runDashboard(
 	ctx context.Context,
 	options tui.DashboardOptions,
-	tasks []tui.Task,
+	apps []tui.PlanApp,
 	executor tui.DashboardExecutor,
 ) (tui.DashboardResult, error) {
 	if a.dashboard != nil {
-		return a.dashboard(ctx, options, tasks, executor)
+		return a.dashboard(ctx, options, apps, executor)
 	}
-	return tui.RunDashboard(ctx, options, tasks, executor)
+	return tui.RunDashboard(ctx, options, apps, executor)
 }
 
 func (a *App) useInitWizard() bool {

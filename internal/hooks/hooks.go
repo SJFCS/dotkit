@@ -71,8 +71,101 @@ func (r Runner) Prepare(ctx context.Context, hook config.Hook) (*PreparedCommand
 		command := exec.CommandContext(runCtx, "cmd", "/C", hook.Run)
 		return r.finishPrepare(ctx, runCtx, cancel, hook, timeout, command)
 	}
-	command := exec.CommandContext(runCtx, "sh", "-c", hook.Run)
+	command := exec.CommandContext(runCtx, "sh", "-c", resolveRelativeCommand(r.Root, hook.Run))
 	return r.finishPrepare(ctx, runCtx, cancel, hook, timeout, command)
+}
+
+func resolveRelativeCommand(root, command string) string {
+	tokenStart := 0
+	for tokenStart < len(command) && (command[tokenStart] == ' ' || command[tokenStart] == '\t') {
+		tokenStart++
+	}
+	if tokenStart >= len(command) {
+		return command
+	}
+	quote := byte(0)
+	escaped := false
+	tokenEnd := tokenStart
+	for tokenEnd < len(command) {
+		ch := command[tokenEnd]
+		if escaped {
+			escaped = false
+			tokenEnd++
+			continue
+		}
+		if quote != 0 {
+			if ch == '\\' && quote == '"' {
+				escaped = true
+			} else if ch == quote {
+				quote = 0
+			}
+			tokenEnd++
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			tokenEnd++
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			tokenEnd++
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == ';' ||
+			ch == '&' || ch == '|' || ch == '<' || ch == '>' {
+			break
+		}
+		tokenEnd++
+	}
+	token := unquoteShellWord(command[tokenStart:tokenEnd])
+	if !strings.HasPrefix(token, "./") && !strings.HasPrefix(token, "../") {
+		return command
+	}
+	candidate := filepath.Clean(filepath.Join(root, token))
+	info, err := os.Stat(candidate)
+	if err != nil || info.IsDir() {
+		return command
+	}
+	return command[:tokenStart] + quoteShellWord(candidate) + command[tokenEnd:]
+}
+
+func unquoteShellWord(word string) string {
+	var result strings.Builder
+	quote := rune(0)
+	escaped := false
+	for _, ch := range word {
+		if escaped {
+			result.WriteRune(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' && quote != '\'' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			} else {
+				result.WriteRune(ch)
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			continue
+		}
+		result.WriteRune(ch)
+	}
+	if escaped {
+		result.WriteByte('\\')
+	}
+	return result.String()
+}
+
+func quoteShellWord(word string) string {
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
 func (r Runner) finishPrepare(

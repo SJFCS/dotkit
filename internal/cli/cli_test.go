@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"dotkit/internal/config"
+	"dotkit/internal/state"
 )
 
 func TestMain(m *testing.M) {
@@ -587,7 +588,7 @@ func TestExplicitEncryptionOnlyTransformsNamedFileAndRegistersIt(t *testing.T) {
 	assertFileContent(t, second, "second")
 }
 
-func TestPackageLifecycleUsesInstalledCheckAndOnlyUninstallsOwnedPackages(t *testing.T) {
+func TestPackageLifecycleUsesInstalledCheckAndUninstallsOnUnapply(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX package manager script")
 	}
@@ -635,14 +636,14 @@ func TestPackageLifecycleUsesInstalledCheckAndOnlyUninstallsOwnedPackages(t *tes
 		t.Fatalf("unapply failed: %s", stderr)
 	}
 	if !strings.Contains(string(mustRead(t, logPath)), "uninstall widget") {
-		t.Fatalf("unapply did not uninstall owned package:\n%s", string(mustRead(t, logPath)))
+		t.Fatalf("unapply did not uninstall package:\n%s", string(mustRead(t, logPath)))
 	}
 	if string(mustRead(t, appPath)) != string(appBefore) {
 		t.Fatal("package lifecycle modified the application declaration")
 	}
 }
 
-func TestPackageWithoutInstalledCheckIsIdempotentButNotClaimedAsOwned(t *testing.T) {
+func TestPackageWithoutInstalledCheckIsIdempotentAndUninstallsOnUnapply(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX package manager script")
 	}
@@ -673,11 +674,209 @@ func TestPackageWithoutInstalledCheckIsIdempotentButNotClaimedAsOwned(t *testing
 	if count := strings.Count(string(mustRead(t, logPath)), "install widget"); count != 2 {
 		t.Fatalf("install count = %d, want 2 without installed check:\n%s", count, string(mustRead(t, logPath)))
 	}
+	code, _, stderr := runCLI(root, "", "unapply", "-f", ".dotkit/hosts/test.yaml", "--yes")
+	if code != 0 {
+		t.Fatalf("unapply failed: %s", stderr)
+	}
+	if !strings.Contains(string(mustRead(t, logPath)), "uninstall widget") {
+		t.Fatalf("unapply did not uninstall package:\n%s", string(mustRead(t, logPath)))
+	}
+}
+
+func TestUnapplyUninstallsPreinstalledPackage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX package manager script")
+	}
+	root := t.TempDir()
+	appYAML := `- name: app
+  packages:
+    - testmgr: widget
+`
+	root = createRepo(t, root, appYAML, "", "")
+	logPath := filepath.Join(t.TempDir(), "packages.log")
+	markerPath := filepath.Join(t.TempDir(), "installed.marker")
+	script := writePackageManagerScript(t, logPath, markerPath)
+	t.Setenv("DOTKIT_PACKAGE_LOG", logPath)
+	writePackageConfig(t, root, script, false)
+	writeTestFile(t, markerPath, "installed", 0o644)
+
+	if code, _, stderr := runCLI(root, "", "apply", "-f", ".dotkit/hosts/test.yaml", "--yes"); code != 0 {
+		t.Fatalf("apply failed: %s", stderr)
+	}
+	applyLog := string(mustRead(t, logPath))
+	if strings.Contains(applyLog, "install widget") {
+		t.Fatalf("apply reinstalled an existing package:\n%s", applyLog)
+	}
 	if code, _, stderr := runCLI(root, "", "unapply", "-f", ".dotkit/hosts/test.yaml", "--yes"); code != 0 {
 		t.Fatalf("unapply failed: %s", stderr)
 	}
-	if strings.Contains(string(mustRead(t, logPath)), "uninstall widget") {
-		t.Fatalf("unapply uninstalled a package whose ownership was unknown:\n%s", string(mustRead(t, logPath)))
+	if !strings.Contains(string(mustRead(t, logPath)), "uninstall widget") {
+		t.Fatalf("unapply did not uninstall preinstalled package:\n%s", string(mustRead(t, logPath)))
+	}
+}
+
+func TestUnapplyUsesDeclarationsWhenPackageStateIsMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX package manager script")
+	}
+	root := t.TempDir()
+	appYAML := `- name: app
+  packages:
+    - testmgr: widget
+`
+	root = createRepo(t, root, appYAML, "", "")
+	logPath := filepath.Join(t.TempDir(), "packages.log")
+	markerPath := filepath.Join(t.TempDir(), "installed.marker")
+	script := writePackageManagerScript(t, logPath, markerPath)
+	t.Setenv("DOTKIT_PACKAGE_LOG", logPath)
+	writePackageConfig(t, root, script, false)
+	writeTestFile(t, markerPath, "installed", 0o644)
+
+	if code, _, stderr := runCLI(
+		root,
+		"",
+		"unapply",
+		"-f",
+		".dotkit/hosts/test.yaml",
+		"--skip-config",
+		"--yes",
+	); code != 0 {
+		t.Fatalf("unapply failed: %s", stderr)
+	}
+	if !strings.Contains(string(mustRead(t, logPath)), "uninstall widget") {
+		t.Fatalf("unapply skipped declared package without state:\n%s", string(mustRead(t, logPath)))
+	}
+}
+
+func TestHookLifecycleWrapsApplyAndUnapply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell hook test")
+	}
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "config")
+	source := filepath.Join(root, ".configs", "app", "config")
+	writeTestFile(t, source, "managed", 0o644)
+	hookLog := filepath.Join(t.TempDir(), "hooks.log")
+	recordScript := filepath.Join(root, ".dotkit", "hooks", "record.sh")
+	writeTestFile(
+		t,
+		recordScript,
+		fmt.Sprintf(
+			"#!/bin/sh\nif [ -e \"$2\" ]; then state=exists; else state=missing; fi\nprintf '%%s:%%s\\n' \"$1\" \"$state\" >> %q\n",
+			hookLog,
+		),
+		0o755,
+	)
+	appYAML := fmt.Sprintf(`- name: app
+  packages:
+    - testmgr: widget
+  config:
+    - source: .configs/app/config
+      mode: copy
+      targets:
+        linux: %q
+  hooks:
+    pre_install:
+      - run: ./.dotkit/hooks/record.sh pre_install %q
+    post_install:
+      - run: ./.dotkit/hooks/record.sh post_install %q
+    pre_uninstall:
+      - run: ./.dotkit/hooks/record.sh pre_uninstall %q
+    post_uninstall:
+      - run: ./.dotkit/hooks/record.sh post_uninstall %q
+`, target, target, target, target, target)
+	root = createRepo(t, root, appYAML, "", "")
+	logPath := filepath.Join(t.TempDir(), "packages.log")
+	markerPath := filepath.Join(t.TempDir(), "installed.marker")
+	script := writePackageManagerScript(t, logPath, markerPath)
+	t.Setenv("DOTKIT_PACKAGE_LOG", logPath)
+	writePackageConfig(t, root, script, false)
+
+	if code, _, stderr := runCLI(root, "", "apply", "-f", ".dotkit/hosts/test.yaml", "--yes"); code != 0 {
+		t.Fatalf("apply failed: %s", stderr)
+	}
+	if got, want := string(mustRead(t, hookLog)), "pre_install:missing\npost_install:exists\n"; got != want {
+		t.Fatalf("apply hook order = %q, want %q", got, want)
+	}
+	assertFileContent(t, target, "managed")
+	if !strings.Contains(string(mustRead(t, logPath)), "install widget") {
+		t.Fatalf("apply did not install package:\n%s", string(mustRead(t, logPath)))
+	}
+	assertHookRecords(t, root, map[string]bool{
+		"pre_install":  true,
+		"post_install": true,
+	})
+
+	if err := os.WriteFile(hookLog, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI(root, "", "unapply", "-f", ".dotkit/hosts/test.yaml", "--yes"); code != 0 {
+		t.Fatalf("unapply failed: %s", stderr)
+	}
+	if got, want := string(mustRead(t, hookLog)), "pre_uninstall:exists\npost_uninstall:missing\n"; got != want {
+		t.Fatalf("unapply hook order = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("unapply kept target: %v", err)
+	}
+	if !strings.Contains(string(mustRead(t, logPath)), "uninstall widget") {
+		t.Fatalf("unapply did not uninstall package:\n%s", string(mustRead(t, logPath)))
+	}
+	assertHookRecords(t, root, map[string]bool{
+		"pre_uninstall":  true,
+		"post_uninstall": true,
+	})
+}
+
+func TestHookFailureIsRecordedInState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell hook test")
+	}
+	root := t.TempDir()
+	appYAML := `- name: app
+  hooks:
+    pre_install:
+      - run: exit 7
+        continue_on_error: true
+`
+	root = createRepo(t, root, appYAML, "", "")
+	if code, _, stderr := runCLI(root, "", "apply", "-f", ".dotkit/hosts/test.yaml", "--yes"); code != 0 {
+		t.Fatalf("apply with continue_on_error failed: %s", stderr)
+	}
+	assertHookRecords(t, root, map[string]bool{
+		"pre_install": false,
+	})
+}
+
+func assertHookRecords(t *testing.T, root string, expected map[string]bool) {
+	t.Helper()
+	store, err := state.Open(filepath.Join(root, ".dotkit", ".state"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	for phase, succeeded := range expected {
+		found := false
+		for _, record := range store.Data.Hooks {
+			if record.App != "app" || record.Phase != phase {
+				continue
+			}
+			found = true
+			if record.Succeeded != succeeded {
+				t.Fatalf("hook %s succeeded = %v, want %v: %#v", phase, record.Succeeded, succeeded, record)
+			}
+			if record.ExecutedAt == "" || record.Run == "" {
+				t.Fatalf("hook %s record is incomplete: %#v", phase, record)
+			}
+			if succeeded && record.Error != "" {
+				t.Fatalf("successful hook %s recorded error %q", phase, record.Error)
+			}
+			if !succeeded && record.Error == "" {
+				t.Fatalf("failed hook %s did not record an error", phase)
+			}
+		}
+		if !found {
+			t.Fatalf("state has no record for hook %s: %#v", phase, store.Data.Hooks)
+		}
 	}
 }
 
@@ -919,6 +1118,19 @@ func TestInitCreatesUsableRepository(t *testing.T) {
 	}
 	if cfg.Encryption.MagicHeader != "age-encryption.org/v1" {
 		t.Fatalf("magic header = %q", cfg.Encryption.MagicHeader)
+	}
+	for manager, want := range map[string]string{
+		"brew":   "brew list --versions neovim",
+		"pacman": "pacman -Q neovim",
+		"scoop":  "scoop info neovim",
+		"npm":    "npm list -g --depth=0 neovim",
+	} {
+		command := cfg.PackageManagers.Managers[manager].Commands["installed"]
+		expanded := strings.ReplaceAll(strings.Join(command, " "), "$executable", manager)
+		expanded = strings.ReplaceAll(expanded, "$package", "neovim")
+		if expanded != want {
+			t.Fatalf("%s installed command = %q, want %q", manager, expanded, want)
+		}
 	}
 	global, err := config.LoadGlobal()
 	if err != nil {
