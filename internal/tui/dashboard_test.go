@@ -275,7 +275,8 @@ func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
 	view := ansi.Strip(model.View())
 	for _, want := range []string{
 		displayInit,
-		"copy \uf13e",
+		"copy",
+		dashboardLockGlyph,
 		"○ Pending",
 		"neovim",
 		"brew",
@@ -297,8 +298,11 @@ func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
 		t.Fatalf("package columns are not ordered name/manager/state: %q", packageLine)
 	}
 	configLine := lineContaining(view, "init.lua")
-	if !orderedIndexes(configLine, "init.lua", "copy", "Pending") {
-		t.Fatalf("config columns are not ordered path/mode/state: %q", configLine)
+	if !orderedIndexes(configLine, "init.lua", "copy", dashboardLockGlyph, "Pending") {
+		t.Fatalf("config columns are not ordered path/mode/encrypted/state: %q", configLine)
+	}
+	if strings.Contains(configLine, "copy "+dashboardLockGlyph) {
+		t.Fatalf("encryption lock is still attached to the mode cell: %q", configLine)
 	}
 }
 
@@ -344,6 +348,17 @@ func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Fatalf("detail view does not contain %q:\n%s", want, view)
 		}
+	}
+	modeLine := lineContaining(view, "Mode")
+	if !strings.Contains(modeLine, "copy") || strings.Contains(modeLine, dashboardLockGlyph) {
+		t.Fatalf("mode detail should not contain the encryption lock: %q", modeLine)
+	}
+	encryptedLine := lineContaining(view, "Encrypted")
+	if !strings.Contains(encryptedLine, "Yes") || strings.Contains(encryptedLine, dashboardLockGlyph) {
+		t.Fatalf("encrypted detail should show text without the task lock marker: %q", encryptedLine)
+	}
+	if count := strings.Count(view, dashboardLockGlyph); count != 1 {
+		t.Fatalf("encryption lock should only appear in the task row, count = %d:\n%s", count, view)
 	}
 }
 

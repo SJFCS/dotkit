@@ -1346,26 +1346,35 @@ func (m *dashboardModel) appSummary(appIndex int) string {
 }
 
 type dashboardItemColumns struct {
-	indent int
-	gap    int
-	name   int
-	meta   int
-	state  int
+	indent    int
+	gap       int
+	name      int
+	meta      int
+	encrypted int
+	state     int
 }
 
 func (m *dashboardModel) itemColumns(innerWidth int) dashboardItemColumns {
 	columns := dashboardItemColumns{indent: 4, gap: 2, meta: 6, state: 8}
 	for itemIndex, item := range m.items {
 		columns.meta = max(columns.meta, ansi.StringWidth(item.metaLabel()))
+		columns.encrypted = max(columns.encrypted, ansi.StringWidth(item.encryptedLabel()))
 		columns.state = max(columns.state, ansi.StringWidth(m.stateCell(itemIndex)))
 	}
 	columns.meta = min(columns.meta, 16)
 	columns.state = min(columns.state, 18)
-	fixed := columns.indent + columns.gap*2 + columns.meta + columns.state
+	gapCount := 2
+	if columns.encrypted > 0 {
+		gapCount = 3
+	}
+	fixed := columns.indent + columns.gap*gapCount + columns.meta + columns.encrypted + columns.state
 	columns.name = max(4, innerWidth-fixed)
 	if columns.name < 6 {
 		columns.meta = max(4, columns.meta-(6-columns.name))
-		columns.name = max(4, innerWidth-columns.indent-columns.gap*2-columns.meta-columns.state)
+		columns.name = max(
+			4,
+			innerWidth-columns.indent-columns.gap*gapCount-columns.meta-columns.encrypted-columns.state,
+		)
 	}
 	return columns
 }
@@ -1379,6 +1388,13 @@ func (m *dashboardModel) renderItemRow(itemIndex int, innerWidth int, selected b
 	name := truncateDashboardPath(item.displayName(), columns.name)
 	meta := ansi.Truncate(item.metaLabel(), columns.meta, "…")
 	stateCell := ansi.Truncate(m.stateCell(itemIndex), columns.state, "…")
+	encryptedCell := ""
+	if columns.encrypted > 0 {
+		encryptedCell = padDashboardCell(
+			ansi.Truncate(item.encryptedLabel(), columns.encrypted, "…"),
+			columns.encrypted,
+		)
+	}
 
 	indent := strings.Repeat(" ", columns.indent)
 	nameCell := padDashboardCell(name, columns.name)
@@ -1386,11 +1402,19 @@ func (m *dashboardModel) renderItemRow(itemIndex int, innerWidth int, selected b
 	stateCell = padDashboardCell(stateCell, columns.state)
 	gap := strings.Repeat(" ", columns.gap)
 
-	totalWidth := columns.indent + columns.name + columns.gap + columns.meta + columns.gap + columns.state
+	gapCount := 2
+	if columns.encrypted > 0 {
+		gapCount = 3
+	}
+	totalWidth := columns.indent + columns.name + columns.gap*gapCount +
+		columns.meta + columns.encrypted + columns.state
 	if totalWidth <= innerWidth {
 		stateCell = padRightWidth(stateCell, columns.state+innerWidth-totalWidth)
 	} else {
 		line := indent + nameCell + gap + metaCell + gap + stateCell
+		if columns.encrypted > 0 {
+			line = indent + nameCell + gap + metaCell + gap + encryptedCell + gap + stateCell
+		}
 		line = ansi.Truncate(line, innerWidth, "…")
 		if selected {
 			return m.theme.SelectedText.Width(innerWidth).Render(ansi.Strip(line))
@@ -1402,17 +1426,19 @@ func (m *dashboardModel) renderItemRow(itemIndex int, innerWidth int, selected b
 		background := m.theme.Palette.AccentSoft
 		selectedText := m.theme.Text.Background(background)
 		selectedMeta := m.theme.Muted.Background(background)
+		selectedEncrypted := m.theme.Warning.Background(background)
 		selectedState := m.itemStateStyle(m.states[itemIndex]).Background(background)
-		return selectedText.Render(indent+nameCell+gap) +
-			selectedMeta.Render(metaCell+gap) +
-			selectedState.Render(stateCell)
+		line := selectedText.Render(indent+nameCell+gap) + selectedMeta.Render(metaCell)
+		if columns.encrypted > 0 {
+			line += selectedMeta.Render(gap) + selectedEncrypted.Render(encryptedCell)
+		}
+		return line + selectedMeta.Render(gap) + selectedState.Render(stateCell)
 	}
-	return indent +
-		m.theme.Text.Render(nameCell) +
-		gap +
-		m.theme.Muted.Render(metaCell) +
-		gap +
-		m.itemStateStyle(m.states[itemIndex]).Render(stateCell)
+	line := indent + m.theme.Text.Render(nameCell) + gap + m.theme.Muted.Render(metaCell)
+	if columns.encrypted > 0 {
+		line += gap + m.theme.Warning.Render(encryptedCell)
+	}
+	return line + gap + m.itemStateStyle(m.states[itemIndex]).Render(stateCell)
 }
 
 func (m *dashboardModel) stateCell(itemIndex int) string {
@@ -1493,14 +1519,22 @@ func (item PlanItem) metaLabel() string {
 	if item.Kind == ItemHook {
 		return "Hook"
 	}
+	return item.modeLabel()
+}
+
+func (item PlanItem) modeLabel() string {
 	mode := strings.TrimSpace(item.Mode)
 	if mode == "" {
 		mode = "symlink"
 	}
-	if item.Encrypted {
-		return mode + " " + dashboardLockGlyph
-	}
 	return mode
+}
+
+func (item PlanItem) encryptedLabel() string {
+	if item.Kind == ItemConfig && item.Encrypted {
+		return dashboardLockGlyph
+	}
+	return ""
 }
 
 var defaultItemLabels = map[ItemKind]ItemLabels{
@@ -1648,7 +1682,7 @@ func (m *dashboardModel) itemDetailLines(itemIndex int, innerWidth int) []string
 			lines = appendDetailField(lines, "Note", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 	} else {
-		lines = appendDetailField(lines, "Mode", item.metaLabel(), innerWidth, m.theme.Muted, m.theme.Text)
+		lines = appendDetailField(lines, "Mode", item.modeLabel(), innerWidth, m.theme.Muted, m.theme.Text)
 		if item.Encrypted {
 			lines = appendDetailField(lines, "Encrypted", "Yes", innerWidth, m.theme.Muted, m.theme.Text)
 			if len(item.EncryptedFiles) > 0 {
