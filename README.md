@@ -1,46 +1,6 @@
 # dotkit
 
-dotkit 是一个声明式 dotfile、软件包和 Hook 管理工具。实现位于 `dotkit-src`，本目录保存实际环境声明。
-
-```text
-.
-├── .configs/                  # 仓库内的 dotfile 源
-├── .dotkit/
-│   ├── applications/          # 应用声明
-│   ├── hosts/                 # 主机选择与条件
-│   ├── hooks/                 # Hook 和加密脚本
-│   ├── config.yaml            # 项目配置
-│   └── .state/                # 锁、所有权、备份、摘要、检查点
-└── dotkit-src/                # Go 实现
-```
-
-`sync` 暂不实现。`apply` 不会自动执行包管理器的 `update` 或 `upgrade`。
-
-## 快速开始
-
-```bash
-cd dotkit-src
-go build -o dotkit ./cmd/dotkit
-./dotkit init
-./dotkit apply -f ~/.dotfile/.dotkit/hosts/macbook.yaml --dry-run
-./dotkit apply -f ~/.dotfile/.dotkit/hosts/macbook.yaml
-```
-
-全局配置位于 `~/.config/dotkit/config`（macOS/Linux，支持 `XDG_CONFIG_HOME`），保存默认 `workdir` 和本机 host 名称：
-
-```yaml
-workdir: /Users/alice/.dotfile
-host: alice-macbook
-```
-
-`host` 是本机在 `.dotkit/hosts` 中使用的主机声明名称。`init` 会同时记录它；旧配置缺少 `host` 时会在仓库中按当前机器事实匹配唯一的 host 并自动补写，存在多个匹配项时要求重新运行 `init`。未配置时工作目录默认使用 `~/.dotfile`。管理命令只读取这个工作目录，不再根据终端当前目录向上寻找仓库；显式传入 `--root PATH` 可覆盖本次命令使用的仓库。
-
-`init` 支持两种模式：
-
-- `local`：在本地创建仓库，写入默认 `config.yaml`、主机声明、可执行的 `.dotkit/hooks/encryption/age.sh`、`.dotkit/hooks/encryption/bw-keychain.sh` 和 `.gitignore`；
-- `git`：拉取 Git 仓库并校验 `.dotkit/config.yaml`。
-
-直接运行 `dotkit init` 会进入 Bubble Tea 初始化向导：用 `↑/↓` 或 `Tab` 移动焦点，`空格` 选择本地/Git 模式或切换是否写入本机配置，`回车` 进入下一步；选择 Git 后继续输入仓库地址。非交互执行时可以显式指定：
+dotkit 是一个声明式 dotfile、软件包和 Hook 管理工具。
 
 ```bash
 dotkit init --print-config
@@ -58,58 +18,6 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 - 普通目录直接报错；
 - 非 dotkit 的 Git 仓库先询问是否继续初始化；
 - 已有 dotkit 仓库始终写入全局 `workdir`，再询问是否为当前机器写入主机声明。
-
-## 命令
-
-命令行由 Cobra 管理，帮助按初始化、配置、加解密、应用与撤销分组显示；参数校验和 Bash、Zsh、Fish、PowerShell 补全均由框架生成。需要人工确认、选择或填写的操作使用 Huh/Bubble Tea 交互组件。
-
-| 命令                                                                                              | 行为                                       |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `dotkit init [--dir PATH] [--mode local\|git] [--url URL] [--branch BRANCH]`                      | 选择 local 或 git 模式初始化仓库           |
-| `dotkit apply [-f HOST.yaml] [--skip-packages\|--skip-config] [--dry-run] [--yes]` | 解析、展示并确认执行计划 |
-| `dotkit unapply [-f HOST.yaml] [--skip-packages\|--skip-config] [--force] [--dry-run] [--yes]` | 撤销 apply：恢复 dotfile，并默认卸载所选应用声明的软件包 |
-| `dotkit add SOURCE [--name NAME] [--permissions 0755] [--replace]` | 登记 dotfile；`--replace` 仅部署该 dotfile |
-| `dotkit edit PATH`                                                               | 编辑已登记的源文件                         |
-| `dotkit list-file [-f HOST.yaml ...]`                                             | 列出所选主机管理的目标文件                 |
-| `dotkit vim-wrapper [-f HOST.yaml ...] [--all]`                                   | 交互选择 hosts 文件并输出 Vim 包装函数     |
-| `dotkit encrypt [PATH...]`                                                       | 原地加密明文文件并自动更新加密规则         |
-| `dotkit decrypt [PATH...]`                                                       | 原地解密已配置的加密文件                   |
-| `dotkit completion bash\|zsh\|fish\|powershell`                                   | 输出 Shell 补全脚本                        |
-
-`apply`、`unapply`、`list-file` 和 `vim-wrapper` 未传 `-f` 时，根据当前 `user`、`os`、`distro`、`hostname`、`arch` 匹配 `hosts` 配置。显式传入 `-f` 时不重新判断主机条件。
-
-`apply` 和 `unapply` 默认展示声明状态并要求确认；`--dry-run` 完成检测后退出，不创建状态目录或修改文件。执行失败默认立即停止，不承诺回滚已完成的包安装或 Hook；修复问题后重跑会根据当前状态重新生成计划。
-
-在终端中使用 `apply` 或 `unapply` 时，Bubble Tea 面板会立即按应用分组显示声明并默认折叠，同时在后台检测状态。软件包使用 `commands.installed` 的退出码判断是否已安装，配置复用部署规则判断是否已同步；已安装的软件包和已同步的配置仍保留在总览中，但不会重复执行：
-
-- 应用摘要同时显示 `软件包 已安装数/总数` 和 `配置 已同步数/总数`；对应类别仍在检测时显示 `…/总数`；
-- 展开后按实际执行顺序列出当前应用的全部条目：`apply` 为 `pre_install` Hook、软件包、配置、`post_install` Hook；`unapply` 为 `pre_uninstall` Hook、配置恢复、软件包卸载、`post_uninstall` Hook。`unapply` 即使没有可执行操作也保留声明，无需恢复的配置显示“已恢复”，无需卸载的软件包显示“已卸载”，仍由其他主机或应用引用时显示“已保留”；
-- 软件包行按 `包名`、`管理器`、`状态` 排列，配置行按 `目标路径`、`file`/`template`/`encrypt`、`状态` 排列，Hook 行按 `阶段`、`Hook`、`状态` 排列，类型与状态列在所有条目间共享固定宽度并对齐，状态始终在最后一列；加密模板在类型列显示 `encrypt`，详情中仍分别显示 `Template` 与 `Encrypted`；底部详情会显示 Hook 的实际命令；
-- 目标路径在主列表中使用 `~/` 缩写；选中后在底部详情中显示模板、加密、权限、排除项和备注，并把源文件绝对路径与目标路径放在最后，内容超出面板时显示随滚动位置移动的滚动条；
-- 加密适用于普通文件和模板，类型列显示 `encrypt`；目录规则内任一文件加密时，该规则行同样显示 `encrypt`；
-- 绿色表示 `已安装`、`已同步` 或 `已执行`，黄色表示 `未安装`、`待同步` 或 `待执行`，蓝色动态指示 `检测中`、`安装中`、`部署中` 或 `执行中`，红色表示对应失败状态，灰色表示 `状态未知`。
-- Hook 执行结束后会把阶段、命令、执行时间及成功或失败信息写入状态文件；再次打开面板时，最近执行成功的 Hook 显示“已执行”，失败的 Hook 保留待执行状态并在详情中显示上次错误；
-
-交互按键：
-
-- `Tab` 在列表和 Details 之间切换激活分区，标题前的 `●` 表示当前激活分区；
-- 列表激活时，`↑/↓` 或 `j/k` 选择分组或条目，`PgUp/PgDn` 翻页，`空格` 展开或折叠当前选中项所属的应用；
-- Details 或日志激活时，`↑/↓` 或 `j/k` 逐行滚动，`PgUp/PgDn` 或 `空格` 翻页，鼠标滚轮也滚动当前激活分区；
-- 鼠标左键点击 Apps 或 Details 区域会直接激活该分区；
-- 详情或日志区域支持双击单词或拖选文本，选中内容会高亮并自动通过 OSC 52 写入终端剪贴板，无需切换鼠标模式；`v` 仍作为释放终端原生鼠标捕获的备用键保留；
-- 列表激活时，`→` 或 `l` 展开当前应用，`←` 或 `h` 收起当前应用并定位到分组行；
-- 检测期间可以展开和选择，但 `Enter` 执行保持禁用；
-- 检测完成后按 `Enter` 执行，`Esc` 或 `q` 取消；`--yes` 会在检测完成后自动执行，`--dry-run` 在检测完成后退出；
-- 执行中的条目会自动展开并定位，底部切换为该条目的日志；审查阶段底部显示选中项详情；
-- `Ctrl+C` 在检测阶段取消检测，在执行阶段取消当前子进程及后续操作，并等待清理完成后退出面板。
-
-输出不是终端或 `TERM=dumb` 时自动退回纯文本计划和日志，不输出全屏控制序列。交互式 Hook 会暂时交还终端给子进程，结束后恢复状态面板。
-
-`--skip-packages` 跳过包检查、安装和卸载；`apply` 使用它时只处理配置，`unapply` 使用它时只恢复配置并保留软件包。`--skip-config` 跳过配置部署与恢复，只处理软件包。两项不能同时使用；`pre_install`/`post_install` 或 `pre_uninstall`/`post_uninstall` 仍会包裹对应命令剩下的实际阶段。
-
-执行软件包、Hook 或加密步骤期间按 `Ctrl+C` 会取消当前子进程、停止后续操作并正常释放锁；已完成的步骤会保留，重新运行会重新检查现状并继续未完成部分。
-
-重复 `apply` 时，已与期望状态一致的配置部署不会进入计划，也不会重复写入文件或备份。普通文件比较内容与权限；`.tmpl` 文件先渲染，再比较渲染结果与权限；加密普通文件还会比较密文摘要与明文目标，加密模板则解密临时副本后比较渲染结果。
 
 ## 应用声明
 
@@ -176,13 +84,13 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 
 每条 `config` 规则都显式包含 `source`、`targets` 和可选的 `encrypt`、`exclude`、`permissions`：
 
-| 字段          | 说明                                                                           |
-| ------------- | ------------------------------------------------------------------------------ |
-| `source`      | 仓库内文件或目录，相对于仓库根目录；不要求位于 `.configs/<应用名>`             |
-| `targets`     | 平台到目标路径的映射；支持 `~` 和 `${ENV}`，相对路径相对于仓库根目录           |
-| `encrypt`     | 该源按密文处理；普通文件与模板均可加密                                         |
-| `exclude`     | 目录源内不部署的相对路径列表，可用于把加密文件拆到单独规则                      |
-| `permissions` | 八进制权限，如 `"0644"`、`"0755"`                                              |
+| 字段          | 说明                                                                 |
+| ------------- | -------------------------------------------------------------------- |
+| `source`      | 仓库内文件或目录，相对于仓库根目录；不要求位于 `.configs/<应用名>`   |
+| `targets`     | 平台到目标路径的映射；支持 `~` 和 `${ENV}`，相对路径相对于仓库根目录 |
+| `encrypt`     | 该源按密文处理；普通文件与模板均可加密                               |
+| `exclude`     | 目录源内不部署的相对路径列表，可用于把加密文件拆到单独规则           |
+| `permissions` | 八进制权限，如 `"0644"`、`"0755"`                                    |
 
 所有配置都物化为普通文件，不再支持软链接部署。`permissions` 表示目标文件权限，与模板渲染无关。
 
@@ -199,10 +107,6 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 目录源按文件逐项处理；空目录也会保留。`exclude` 中的文件或目录会跳过且不部署，路径相对于该规则的 `source`。普通文件保持原名，名称以 `.tmpl` 结尾的文件会渲染并移除后缀后部署，例如 `config.tmpl` 生成目标 `config`。如果同一目录内的不同源会映射到同一目标，部署计划直接报错。
 
 单文件规则始终部署到 `targets` 中明确写出的路径，不会修改目标名。若需要把特定文件映射到别的目标或单独加密，请先在目录规则中 `exclude` 它，再为其编写独立规则。
-
-### 原子替换
-
-普通文件和模板都先在同目录创建临时文件，写入并同步后再替换目标。目标原本是软链接时会备份链接本身并替换为普通文件，不会跟随链接修改它指向的文件。被替换的旧内容保存在 `.dotkit/.state/backups/`，执行时会输出备份路径，状态记录保存内容摘要和最近一次可用于恢复的备份。
 
 ## 模板
 

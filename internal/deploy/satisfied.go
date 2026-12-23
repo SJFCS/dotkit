@@ -179,19 +179,12 @@ func (c *satisfactionChecker) fileSatisfied(
 		}
 		prepared := source
 		if encrypted {
-			temporary, err := os.CreateTemp("", "dotkit-template-check-*")
+			tempDir, err := os.MkdirTemp("", "dotkit-template-check-*")
 			if err != nil {
 				return Satisfaction{}, err
 			}
-			path := temporary.Name()
-			if err := temporary.Close(); err != nil {
-				_ = os.Remove(path)
-				return Satisfaction{}, err
-			}
-			if err := os.Remove(path); err != nil {
-				return Satisfaction{}, err
-			}
-			defer os.Remove(path)
+			defer os.RemoveAll(tempDir)
+			path := filepath.Join(tempDir, filepath.Base(source))
 			manager := *c.crypt
 			manager.State = nil
 			manager.Stdout = nil

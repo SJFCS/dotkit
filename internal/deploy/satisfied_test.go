@@ -2,10 +2,15 @@ package deploy
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
+	"dotkit/internal/config"
+	"dotkit/internal/crypto"
 	"dotkit/internal/planner"
 )
 
@@ -145,6 +150,62 @@ func TestIsSatisfiedEncryptedTemplateTracksRenderedContent(t *testing.T) {
 	assertSatisfied(t, fixture, operation, false)
 }
 
+func TestInspectSatisfactionEncryptedTemplateUsesPrivateTempDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX encryption script")
+	}
+	fixture := newFixture(t)
+	writeAppYAML(t, fixture.cfg, "app", `- name: app
+  metadata:
+    value: hello
+`)
+	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "rendered.tmpl")
+	writeFile(t, source, "CIPHER:\nhello", 0o640)
+	target := filepath.Join(fixture.root, "rendered")
+	operation := fixture.operation("app", ".configs/app/rendered.tmpl", target, true, "")
+
+	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "decrypt-paths.log")
+	script := writeRecordingEncryptionScript(t, logPath)
+	manager := &crypto.Manager{
+		Settings: fixture.cfg.Encryption,
+		Root:     fixture.cfg.Root,
+	}
+	manager.Settings.Run = config.RunTemplate{script, "{action}", "{file}"}
+
+	result, err := InspectSatisfaction(
+		context.Background(),
+		fixture.cfg,
+		fixture.store,
+		operation,
+		fixture.engine.Facts,
+		manager,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Satisfied {
+		t.Fatalf("satisfaction = %#v, want satisfied", result)
+	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimSpace(string(logged))
+	if path == "" {
+		t.Fatal("encryption script did not record a temporary path")
+	}
+	tempDir := filepath.Dir(path)
+	if filepath.Clean(tempDir) == filepath.Clean(os.TempDir()) {
+		t.Fatalf("plaintext temporary file was placed directly in %s", tempDir)
+	}
+	if _, err := os.Stat(tempDir); !os.IsNotExist(err) {
+		t.Fatalf("private temporary directory remains after inspection: %v", err)
+	}
+}
+
 func TestIsSatisfiedDirectoryHonorsExcludes(t *testing.T) {
 	fixture := newFixture(t)
 	sourceRoot := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "themes")
@@ -166,6 +227,35 @@ func TestIsSatisfiedDirectoryHonorsExcludes(t *testing.T) {
 
 	writeFile(t, filepath.Join(sourceRoot, "public"), "changed", 0o644)
 	assertSatisfied(t, fixture, operation, false)
+}
+
+func writeRecordingEncryptionScript(t *testing.T, logPath string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "recording-crypto.sh")
+	data := fmt.Sprintf(`#!/bin/sh
+set -eu
+action="$1"
+file="$2"
+tmp="$file.tmp"
+printf '%%s\n' "$file" >> %q
+case "$action" in
+  encrypt)
+    { printf 'CIPHER:\n'; cat "$file"; } > "$tmp"
+    mv "$tmp" "$file"
+    ;;
+  decrypt)
+    tail -c +9 "$file" > "$tmp"
+    mv "$tmp" "$file"
+    ;;
+  *)
+    exit 3
+    ;;
+esac
+`, logPath)
+	if err := os.WriteFile(script, []byte(data), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
 }
 
 func TestIsSatisfiedEncryptedCopyTracksSourceAndTarget(t *testing.T) {

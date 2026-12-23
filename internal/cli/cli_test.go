@@ -1117,6 +1117,101 @@ func TestEditEncryptedFileTransformsInPlace(t *testing.T) {
 	}
 }
 
+func TestEditEncryptedFileUsesPrivateCopyAndCleansUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX editor and encryption script")
+	}
+	root := t.TempDir()
+	script := writeEncryptionScript(t)
+	appYAML := `- name: app
+  config:
+    - source: .configs/app/secret
+      encrypt: true
+      targets:
+        linux: /tmp/edit-target
+`
+	root = createRepo(t, root, appYAML, "", script)
+	source := filepath.Join(root, ".configs", "app", "secret")
+	writeTestFile(t, source, "CIPHER:\nold", 0o751)
+	logPath := filepath.Join(t.TempDir(), "editor-path.log")
+	editor := filepath.Join(t.TempDir(), "editor.sh")
+	editorData := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '%%s\n' "$1" > %q
+[ "$1" != %q ] || exit 21
+[ "$(head -n 1 "$1")" != "CIPHER:" ] || exit 22
+printf 'edited' >> "$1"
+`, logPath, source)
+	if err := os.WriteFile(editor, []byte(editorData), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+	t.Setenv("VISUAL", "")
+	code, _, stderr := runCLI(root, "", "edit", source)
+	if code != 0 {
+		t.Fatalf("edit failed: %s", stderr)
+	}
+	assertFileContent(t, source, "CIPHER:\noldedited")
+	assertFileMode(t, source, 0o751)
+	plainPath := strings.TrimSpace(string(mustRead(t, logPath)))
+	if filepath.Clean(plainPath) == filepath.Clean(source) {
+		t.Fatalf("editor opened repository ciphertext directly: %s", plainPath)
+	}
+	if _, err := os.Stat(plainPath); !os.IsNotExist(err) {
+		t.Fatalf("temporary plaintext file remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(plainPath)); !os.IsNotExist(err) {
+		t.Fatalf("temporary plaintext directory remains: %v", err)
+	}
+}
+
+func TestEditEncryptedFileKeepsCiphertextWhenEditorFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX editor and encryption script")
+	}
+	root := t.TempDir()
+	script := writeEncryptionScript(t)
+	appYAML := `- name: app
+  config:
+    - source: .configs/app/secret
+      encrypt: true
+      targets:
+        linux: /tmp/edit-target
+`
+	root = createRepo(t, root, appYAML, "", script)
+	source := filepath.Join(root, ".configs", "app", "secret")
+	writeTestFile(t, source, "CIPHER:\nold", 0o751)
+	logPath := filepath.Join(t.TempDir(), "editor-path.log")
+	editor := filepath.Join(t.TempDir(), "editor.sh")
+	editorData := fmt.Sprintf(`#!/bin/sh
+set -eu
+printf '%%s\n' "$1" > %q
+printf 'changed' >> "$1"
+exit 1
+`, logPath)
+	if err := os.WriteFile(editor, []byte(editorData), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", editor)
+	t.Setenv("VISUAL", "")
+	code, _, stderr := runCLI(root, "", "edit", source)
+	if code == 0 {
+		t.Fatal("edit unexpectedly succeeded after editor failure")
+	}
+	if !strings.Contains(stderr, "editor failed") {
+		t.Fatalf("edit error = %q, want editor failure", stderr)
+	}
+	assertFileContent(t, source, "CIPHER:\nold")
+	assertFileMode(t, source, 0o751)
+	plainPath := strings.TrimSpace(string(mustRead(t, logPath)))
+	if _, err := os.Stat(plainPath); !os.IsNotExist(err) {
+		t.Fatalf("temporary plaintext file remains after editor failure: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(plainPath)); !os.IsNotExist(err) {
+		t.Fatalf("temporary plaintext directory remains after editor failure: %v", err)
+	}
+}
+
 func TestInitCreatesUsableRepository(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -53,29 +54,49 @@ func (a *App) commandEdit(root, inputPath string) error {
 				return err
 			}
 			if wasEncrypted {
-				if err := crypt.Decrypt(ctx, source, source); err != nil {
+				if err := a.editEncrypted(ctx, crypt, source); err != nil {
 					return err
 				}
+				fmt.Fprintf(a.Stdout, "Encrypted and updated %s\n", source)
+				return nil
 			}
 		}
-		if err := a.runEditor(source); err != nil {
-			return err
-		}
-		if configured && wasEncrypted {
-			encrypted, err := crypt.IsEncrypted(source)
-			if err != nil {
-				return err
-			}
-			if encrypted {
-				return fmt.Errorf("%s is unexpectedly encrypted after editing", source)
-			}
-			if err := crypt.Encrypt(ctx, source, source); err != nil {
-				return err
-			}
-			fmt.Fprintf(a.Stdout, "Encrypted and updated %s\n", source)
-		}
-		return nil
+		return a.runEditor(source)
 	})
+}
+
+func (a *App) editEncrypted(ctx context.Context, crypt *crypto.Manager, source string) error {
+	sourceInfo, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return fmt.Errorf("encrypted file %s must be a regular file", source)
+	}
+	tempDir, err := os.MkdirTemp("", "dotkit-edit-*")
+	if err != nil {
+		return fmt.Errorf("create private edit directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	plainPath := filepath.Join(tempDir, filepath.Base(source))
+	if err := crypt.Decrypt(ctx, source, plainPath); err != nil {
+		return err
+	}
+	if err := a.runEditor(plainPath); err != nil {
+		return err
+	}
+	editedInfo, err := os.Lstat(plainPath)
+	if err != nil {
+		return fmt.Errorf("inspect edited file: %w", err)
+	}
+	if !editedInfo.Mode().IsRegular() {
+		return fmt.Errorf("edited file %s must be a regular file", plainPath)
+	}
+	if err := os.Chmod(plainPath, sourceInfo.Mode().Perm()); err != nil {
+		return err
+	}
+	return crypt.Encrypt(ctx, plainPath, source)
 }
 
 func resolveManagedFile(cfg *config.Config, input string) (string, bool, error) {

@@ -149,10 +149,6 @@ func (m *Manager) transform(
 		_ = temp.Close()
 		_ = os.Remove(tempPath)
 	}
-	if err := temp.Chmod(inputInfo.Mode().Perm()); err != nil {
-		removeTemp()
-		return err
-	}
 	input, err := os.Open(inputAbs)
 	if err != nil {
 		removeTemp()

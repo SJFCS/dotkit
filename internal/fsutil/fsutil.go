@@ -143,10 +143,6 @@ func AtomicCopyFile(source, destination string, mode os.FileMode) error {
 		_ = temp.Close()
 		_ = os.Remove(tempName)
 	}
-	if err := temp.Chmod(mode); err != nil {
-		cleanup()
-		return err
-	}
 	input, err := os.Open(source)
 	if err != nil {
 		cleanup()
@@ -193,10 +189,6 @@ func AtomicWriteFile(destination string, data []byte, mode os.FileMode) error {
 	cleanup := func() {
 		_ = temp.Close()
 		_ = os.Remove(tempName)
-	}
-	if err := temp.Chmod(mode); err != nil {
-		cleanup()
-		return err
 	}
 	if _, err := temp.Write(data); err != nil {
 		cleanup()

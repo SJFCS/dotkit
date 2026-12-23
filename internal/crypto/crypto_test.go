@@ -3,6 +3,7 @@ package crypto
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -66,6 +67,41 @@ func TestEncryptDecryptPreservesExecutableMode(t *testing.T) {
 	}
 	if checkpoint, _ := store.ReadCheckpoint(); checkpoint != nil {
 		t.Fatalf("checkpoint remained after success: %#v", checkpoint)
+	}
+}
+
+func TestEncryptKeepsAdapterTemporaryFilePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mode assertion")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "mode.log")
+	script := writeModeRecordingCryptoScript(t, logPath)
+	manager, _ := newManager(t, dir, script)
+	source := filepath.Join(dir, "plain")
+	if err := os.WriteFile(source, []byte("secret"), 0o751); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(source, 0o751); err != nil {
+		t.Fatal(err)
+	}
+	cipherPath := filepath.Join(dir, "cipher")
+	if err := manager.Encrypt(context.Background(), source, cipherPath); err != nil {
+		t.Fatal(err)
+	}
+	mode, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(mode)); got != "600" {
+		t.Fatalf("adapter saw temporary file mode %q, want 600", got)
+	}
+	info, err := os.Stat(cipherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o751 {
+		t.Fatalf("cipher mode = %04o, want 0751", info.Mode().Perm())
 	}
 }
 
@@ -282,6 +318,40 @@ case "$action" in
     ;;
 esac
 `
+	if err := os.WriteFile(script, []byte(data), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+func writeModeRecordingCryptoScript(t *testing.T, logPath string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "crypto-mode.sh")
+	data := fmt.Sprintf(`#!/bin/sh
+set -eu
+action="$1"
+file="$2"
+tmp="$file.tmp"
+if stat -f '%%Lp' "$file" >/dev/null 2>&1; then
+  mode="$(stat -f '%%Lp' "$file")"
+else
+  mode="$(stat -c '%%a' "$file")"
+fi
+printf '%%s\n' "$mode" >> %q
+case "$action" in
+  encrypt)
+    { printf 'CIPHER:\n'; cat "$file"; } > "$tmp"
+    mv "$tmp" "$file"
+    ;;
+  decrypt)
+    tail -c +9 "$file" > "$tmp"
+    mv "$tmp" "$file"
+    ;;
+  *)
+    exit 3
+    ;;
+esac
+`, logPath)
 	if err := os.WriteFile(script, []byte(data), 0o755); err != nil {
 		t.Fatal(err)
 	}
