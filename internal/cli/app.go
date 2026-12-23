@@ -266,20 +266,34 @@ type hostSelection struct {
 	Label        string
 }
 
-func (a *App) selectApplications(cfg *config.Config, hostPath string) (*hostSelection, error) {
+func (a *App) selectApplications(cfg *config.Config, hostPaths ...string) (*hostSelection, error) {
 	allApps, err := config.LoadApplications(cfg)
 	if err != nil {
 		return nil, err
 	}
 	var hosts []*config.Host
-	if hostPath != "" {
-		path, err := a.absolute(hostPath)
-		if err != nil {
-			return nil, err
+	explicitHosts := make([]string, 0, len(hostPaths))
+	for _, hostPath := range hostPaths {
+		if hostPath != "" {
+			explicitHosts = append(explicitHosts, hostPath)
 		}
-		hosts, err = config.LoadHostFile(path)
-		if err != nil {
-			return nil, err
+	}
+	if len(explicitHosts) > 0 {
+		seenPaths := map[string]bool{}
+		for _, hostPath := range explicitHosts {
+			path, err := a.absolute(hostPath)
+			if err != nil {
+				return nil, err
+			}
+			if seenPaths[path] {
+				continue
+			}
+			seenPaths[path] = true
+			loaded, err := config.LoadHostFile(path)
+			if err != nil {
+				return nil, err
+			}
+			hosts = append(hosts, loaded...)
 		}
 	} else {
 		allHosts, err := config.LoadHosts(cfg)

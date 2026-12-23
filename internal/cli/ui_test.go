@@ -48,6 +48,68 @@ func (p *scriptedPrompt) selectOption(_ string, _ string, options []uiOption, de
 	return "", fmt.Errorf("unknown option %q", value)
 }
 
+func (p *scriptedPrompt) multiSelect(
+	_ string,
+	_ string,
+	options []uiOption,
+	selected []string,
+) ([]string, error) {
+	if len(options) == 0 {
+		return nil, nil
+	}
+	value, ok := p.next()
+	if !ok || strings.TrimSpace(value) == "" {
+		chosen := make(map[string]bool, len(selected))
+		for _, item := range selected {
+			chosen[item] = true
+		}
+		result := make([]string, 0, len(selected))
+		for _, option := range options {
+			if chosen[option.Value] {
+				result = append(result, option.Value)
+			}
+		}
+		return result, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "all":
+		result := make([]string, 0, len(options))
+		for _, option := range options {
+			result = append(result, option.Value)
+		}
+		return result, nil
+	case "none":
+		return []string{}, nil
+	}
+	chosen := map[string]bool{}
+	for _, raw := range strings.Split(value, ",") {
+		token := strings.TrimSpace(raw)
+		if token == "" {
+			continue
+		}
+		matched := false
+		for index, option := range options {
+			if token == strconv.Itoa(index+1) ||
+				strings.EqualFold(token, option.Value) ||
+				strings.EqualFold(token, option.Label) {
+				chosen[option.Value] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("unknown option %q", token)
+		}
+	}
+	result := make([]string, 0, len(chosen))
+	for _, option := range options {
+		if chosen[option.Value] {
+			result = append(result, option.Value)
+		}
+	}
+	return result, nil
+}
+
 func (p *scriptedPrompt) input(_ string, _ string, initial string, _ string) (string, error) {
 	value, ok := p.next()
 	if !ok || strings.TrimSpace(value) == "" {

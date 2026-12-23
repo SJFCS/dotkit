@@ -41,7 +41,13 @@ func TestDashboardStartsCollapsedAndUsesDeclarationOrder(t *testing.T) {
 		t.Fatalf("collapsed rows = %v, want %v", got, want)
 	}
 	view := ansi.Strip(model.View())
-	for _, want := range []string{"▸ nvim", "Packages …/2", "Configs …/2", "▸ zsh"} {
+	spinnerGlyph := ansi.Strip(model.spinner.View())
+	for _, want := range []string{
+		"▸ " + spinnerGlyph + " nvim",
+		"Packages …/2",
+		"Configs …/2",
+		"▸ " + spinnerGlyph + " zsh",
+	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("collapsed view does not contain %q:\n%s", want, view)
 		}
@@ -577,7 +583,28 @@ func TestDashboardKeepsNativeMouseToggleAsFallback(t *testing.T) {
 	}
 }
 
-func TestDashboardShowsLogsForRunningItem(t *testing.T) {
+func TestDashboardRestoresMouseAfterInteractiveCommand(t *testing.T) {
+	model := newDashboardModel(DashboardOptions{}, []PlanApp{{
+		Name:  "example",
+		Items: []PlanItem{{Kind: ItemPackage, Name: "example", Manager: "brew"}},
+	}}, nil)
+
+	_, command := model.Update(interactiveFinishedMsg{})
+	if command == nil {
+		t.Fatal("interactive command completion did not restore mouse capture")
+	}
+	if got, want := reflect.TypeOf(command()), reflect.TypeOf(tea.EnableMouseCellMotion()); got != want {
+		t.Fatalf("restore mouse message = %v, want %v", got, want)
+	}
+
+	model.mouseEnabled = false
+	_, command = model.Update(interactiveFinishedMsg{})
+	if command != nil {
+		t.Fatal("interactive command re-enabled mouse capture after the user disabled it")
+	}
+}
+
+func TestDashboardDoesNotExpandRunningItem(t *testing.T) {
 	model := newDashboardModel(DashboardOptions{}, []PlanApp{{
 		Name:  "nvim",
 		Items: []PlanItem{{Kind: ItemPackage, Name: "neovim", Manager: "brew"}},
@@ -589,8 +616,25 @@ func TestDashboardShowsLogsForRunningItem(t *testing.T) {
 	model.recalcLayout()
 	model.Update(itemStateMsg{item: 0, state: ItemRunning})
 	model.Update(logLineMsg{item: 0, line: "Installing neovim"})
-	if model.selectedItem() != 0 {
-		t.Fatalf("running item selection = %d, want 0", model.selectedItem())
+	if model.expandedApps[0] {
+		t.Fatal("running item expanded its app")
+	}
+	spinnerGlyph := ansi.Strip(model.spinner.View())
+	if view := ansi.Strip(model.View()); !strings.Contains(view, "▸ "+spinnerGlyph+" nvim") {
+		t.Fatalf("running app row does not show spinner after the expand glyph:\n%s", view)
+	}
+	if row, ok := model.selectedRow(); !ok || row.kind != rowApp {
+		t.Fatalf("selected row = %#v, want app row", row)
+	}
+
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	model.selectItem(0)
+	if !model.expandedApps[0] || model.selectedItem() != 0 {
+		t.Fatalf(
+			"manual expansion state = %v, selected item = %d",
+			model.expandedApps,
+			model.selectedItem(),
+		)
 	}
 
 	view := ansi.Strip(model.View())
@@ -606,6 +650,46 @@ func TestDashboardShowsLogsForRunningItem(t *testing.T) {
 			model.states[0],
 			model.result.Status,
 		)
+	}
+	if !model.expandedApps[0] {
+		t.Fatal("user-expanded app was collapsed after execution")
+	}
+	if view := ansi.Strip(model.View()); strings.Contains(view, "▾ "+spinnerGlyph+" nvim") {
+		t.Fatalf("completed app row still shows a spinner:\n%s", view)
+	}
+}
+
+func TestDashboardPreservesExpansionDuringExecution(t *testing.T) {
+	apps := []PlanApp{
+		{
+			Name:  "nvim",
+			Items: []PlanItem{{Kind: ItemPackage, Name: "neovim", Manager: "brew"}},
+		},
+		{
+			Name:  "zsh",
+			Items: []PlanItem{{Kind: ItemConfig, Name: "~/.zshrc"}},
+		},
+	}
+	model := newDashboardModel(DashboardOptions{}, apps, nil)
+	model.width = 120
+	model.height = 32
+	model.recalcLayout()
+	model.moveSelection(1)
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	model.moveSelection(-1)
+	model.phase = dashboardRunning
+	model.recalcLayout()
+	model.Update(itemStateMsg{item: 0, state: ItemRunning})
+	if model.expandedApps[0] || !model.expandedApps[1] {
+		t.Fatalf("expanded apps during execution = %v, want only zsh", model.expandedApps)
+	}
+
+	model.Update(execFinishedMsg{})
+	if model.expandedApps[0] {
+		t.Fatal("collapsed app expanded after execution")
+	}
+	if !model.expandedApps[1] {
+		t.Fatal("user-expanded app collapsed after execution")
 	}
 }
 

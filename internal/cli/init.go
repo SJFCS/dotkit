@@ -12,6 +12,9 @@ import (
 //go:embed assets/age.sh
 var defaultAgeScript []byte
 
+//go:embed assets/bw-keychain.sh
+var defaultBWKeychainScript []byte
+
 type initOptions struct {
 	directory   string
 	mode        string
@@ -182,6 +185,10 @@ func (a *App) initializeLocal(root string, existingGit bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	bwKeychainPath, err := a.writeInitBWKeychainScript(root)
+	if err != nil {
+		return "", err
+	}
 	hostFile, err := writeHostData(root, values.hostName, hostData)
 	if err != nil {
 		return "", err
@@ -197,10 +204,11 @@ func (a *App) initializeLocal(root string, existingGit bool) (string, error) {
 	fmt.Fprintf(a.Stdout, "Initialized %s\n", root)
 	fmt.Fprintf(
 		a.Stdout,
-		"Config: %s\nHost config: %s\nEncryption script: %s\n",
+		"Config: %s\nHost config: %s\nEncryption script: %s\nSession helper: %s\n",
 		configPath,
 		hostFile,
 		ageScriptPath,
+		bwKeychainPath,
 	)
 	return values.hostName, nil
 }
@@ -282,6 +290,17 @@ func (a *App) writeInitAgeScript(root string) (string, error) {
 		return "", err
 	}
 	return ageScriptPath, nil
+}
+
+func (a *App) writeInitBWKeychainScript(root string) (string, error) {
+	scriptPath := filepath.Join(root, ".dotkit", "hooks", "encryption", "bw-keychain.sh")
+	if err := os.WriteFile(scriptPath, defaultBWKeychainScript, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(scriptPath, 0o755); err != nil {
+		return "", err
+	}
+	return scriptPath, nil
 }
 
 func writeHostData(root, hostName, hostData string) (string, error) {
@@ -408,7 +427,7 @@ hooks:
   defaults:
     working_dir: ""
     timeout: 60s
-    interactive: true
+    interactive: false
     continue_on_error: false
 
 encryption:
@@ -420,10 +439,15 @@ encryption:
   timeout: 60s
   session:
     env: BW_SESSION
+    interactive: false
     command:
-      - bw
-      - unlock
-      - --raw
+      - ./.dotkit/hooks/encryption/bw-keychain.sh
+    # Native bw unlock alternative:
+    # interactive: true
+    # command:
+    #   - bw
+    #   - unlock
+    #   - --raw
     timeout: 2m
 `
 

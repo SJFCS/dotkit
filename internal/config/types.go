@@ -119,9 +119,10 @@ func (r RunTemplate) Expand(action, file string) ([]string, error) {
 }
 
 type EncryptionSessionSettings struct {
-	Env     string      `yaml:"env"`
-	Command RunTemplate `yaml:"command"`
-	Timeout Duration    `yaml:"timeout"`
+	Env         string      `yaml:"env"`
+	Interactive bool        `yaml:"interactive"`
+	Command     RunTemplate `yaml:"command"`
+	Timeout     Duration    `yaml:"timeout"`
 }
 
 type EncryptionSettings struct {
@@ -152,6 +153,13 @@ func (e EncryptionSettings) SessionCommand() []string {
 		return nil
 	}
 	return append([]string(nil), e.Session.Command...)
+}
+
+func (e EncryptionSettings) SessionInteractive() bool {
+	if e.Session == nil {
+		return false
+	}
+	return e.Session.Interactive
 }
 
 func (e EncryptionSettings) SessionTimeout() time.Duration {

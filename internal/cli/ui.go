@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -17,8 +18,11 @@ type uiOption struct {
 	Value string
 }
 
+var errNotInteractive = errors.New("not an interactive terminal; use command-line flags")
+
 type promptUI interface {
 	selectOption(title, description string, options []uiOption, defaultIndex int) (string, error)
+	multiSelect(title, description string, options []uiOption, selected []string) ([]string, error)
 	input(title, description, initial, placeholder string) (string, error)
 	confirm(title, description, affirmative, negative string) (bool, error)
 	requiredConfirm(title, description, affirmative, negative string) (bool, error)
@@ -38,6 +42,14 @@ func (a *App) activePrompt() promptUI {
 
 func (a *App) uiSelect(title, description string, options []uiOption, defaultIndex int) (string, error) {
 	return a.activePrompt().selectOption(title, description, options, defaultIndex)
+}
+
+func (a *App) uiMultiSelect(
+	title, description string,
+	options []uiOption,
+	selected []string,
+) ([]string, error) {
+	return a.activePrompt().multiSelect(title, description, options, selected)
 }
 
 func (a *App) uiInput(title, description, initial, placeholder string) (string, error) {
@@ -67,7 +79,7 @@ func (a *App) tuiAvailable() bool {
 
 func (p *charmPrompt) requireTerminal() error {
 	if !p.app.tuiAvailable() {
-		return errors.New("not an interactive terminal; use command-line flags")
+		return errNotInteractive
 	}
 	return nil
 }
@@ -108,6 +120,60 @@ func (p *charmPrompt) selectOption(title, description string, options []uiOption
 		return "", err
 	}
 	return value, nil
+}
+
+func (p *charmPrompt) multiSelect(
+	title, description string,
+	options []uiOption,
+	selected []string,
+) ([]string, error) {
+	if len(options) == 0 {
+		return nil, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return nil, errNotInteractive
+	}
+	input, inputOK := p.app.Stdin.(*os.File)
+	if !inputOK || !term.IsTerminal(input.Fd()) {
+		return nil, errNotInteractive
+	}
+	output, err := p.multiSelectOutput()
+	if err != nil {
+		return nil, err
+	}
+	huhOptions := make([]huh.Option[string], 0, len(options))
+	for _, option := range options {
+		huhOptions = append(huhOptions, huh.NewOption(option.Label, option.Value))
+	}
+	values := append([]string(nil), selected...)
+	field := huh.NewMultiSelect[string]().
+		Title(title).
+		Description(description).
+		Options(huhOptions...).
+		Value(&values).
+		Filterable(true)
+	form := huh.NewForm(huh.NewGroup(field)).
+		WithTheme(tui.DefaultTheme().HuhTheme()).
+		WithInput(p.app.Stdin).
+		WithOutput(output)
+	err = form.Run()
+	if errors.Is(err, huh.ErrUserAborted) {
+		return nil, errors.New("operation canceled")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+func (p *charmPrompt) multiSelectOutput() (io.Writer, error) {
+	for _, candidate := range []io.Writer{p.app.Stderr, p.app.Stdout} {
+		file, ok := candidate.(*os.File)
+		if ok && term.IsTerminal(file.Fd()) {
+			return candidate, nil
+		}
+	}
+	return nil, errNotInteractive
 }
 
 func (p *charmPrompt) input(title, description, initial, placeholder string) (string, error) {

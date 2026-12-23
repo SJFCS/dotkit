@@ -26,9 +26,9 @@ bw_field() {
 	local item_name="${DOTKIT_AGE_BW_ITEM:-age-main}"
 	local field_name="$1"
 
+	require_value "BW_SESSION" "${BW_SESSION:-}"
 	require_command bw
 	require_command jq
-	require_value "BW_SESSION" "${BW_SESSION:-}"
 
 	local item
 	item="$(bw get item "$item_name")"

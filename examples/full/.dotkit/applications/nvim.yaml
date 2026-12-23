@@ -33,7 +33,7 @@
   hooks:
     pre_install:
       - run: "echo 123"
-        interactive: true
+        interactive: false
         timeout: 30s
         # working_dir: ~/.config
         env:

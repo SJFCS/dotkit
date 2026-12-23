@@ -222,12 +222,12 @@ func LoadHostFile(path string) ([]*Host, error) {
 	return hosts, nil
 }
 
-func LoadHosts(cfg *Config) ([]*Host, error) {
+func HostFiles(cfg *Config) ([]string, error) {
 	entries, err := os.ReadDir(cfg.HostsDir())
 	if err != nil {
 		return nil, fmt.Errorf("read hosts directory: %w", err)
 	}
-	var files []string
+	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -238,6 +238,14 @@ func LoadHosts(cfg *Config) ([]*Host, error) {
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
+
+func LoadHosts(cfg *Config) ([]*Host, error) {
+	files, err := HostFiles(cfg)
+	if err != nil {
+		return nil, err
+	}
 	var hosts []*Host
 	for _, file := range files {
 		loaded, err := LoadHostFile(file)

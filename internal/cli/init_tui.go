@@ -91,6 +91,10 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 				_, err := a.writeInitAgeScript(root)
 				return err
 			}},
+			{label: "Write bw-keychain.sh unlock helper", run: func() error {
+				_, err := a.writeInitBWKeychainScript(root)
+				return err
+			}},
 		}
 		if result.WriteMachine {
 			values := machineInputFromTUI(result.Machine)

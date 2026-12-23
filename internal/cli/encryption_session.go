@@ -58,11 +58,14 @@ func (a *App) acquireEncryptionSession(
 	}
 	var output bytes.Buffer
 	command.Stdout = &output
-	if runInteractive != nil {
+	interactive := cfg.Encryption.SessionInteractive()
+	if interactive {
+		command.Stdin = a.Stdin
+	}
+	command.Stderr = a.Stderr
+	if runInteractive != nil && interactive {
 		err = runInteractive(ctx, item, command)
 	} else {
-		command.Stdin = a.Stdin
-		command.Stderr = a.Stderr
 		err = command.Run()
 	}
 	if err != nil {

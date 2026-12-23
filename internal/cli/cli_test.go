@@ -1139,8 +1139,24 @@ func TestInitCreatesUsableRepository(t *testing.T) {
 	}
 	if cfg.Encryption.Session == nil ||
 		cfg.Encryption.SessionEnvName() != "BW_SESSION" ||
-		strings.Join(cfg.Encryption.SessionCommand(), " ") != "bw unlock --raw" {
+		cfg.Encryption.SessionInteractive() ||
+		strings.Join(cfg.Encryption.SessionCommand(), " ") != "./.dotkit/hooks/encryption/bw-keychain.sh" {
 		t.Fatalf("encryption session = %#v", cfg.Encryption.Session)
+	}
+	configData := string(mustRead(t, filepath.Join(root, ".dotkit", "config.yaml")))
+	if cfg.Hooks.Defaults.Interactive {
+		t.Fatal("initialized hook defaults enabled interactive mode")
+	}
+	for _, want := range []string{
+		"# interactive: true",
+		"# command:",
+		"#   - bw",
+		"#   - unlock",
+		"#   - --raw",
+	} {
+		if !strings.Contains(configData, want) {
+			t.Fatalf("initialized config is missing %q", want)
+		}
 	}
 	for manager, want := range map[string]string{
 		"brew":   "brew list --versions neovim",
@@ -1188,6 +1204,16 @@ func TestInitCreatesUsableRepository(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		assertFileMode(t, ageScript, 0o755)
+	}
+	bwKeychain := filepath.Join(root, ".dotkit", "hooks", "encryption", "bw-keychain.sh")
+	bwKeychainData := string(mustRead(t, bwKeychain))
+	if !strings.Contains(bwKeychainData, "find-generic-password") ||
+		!strings.Contains(bwKeychainData, "--passwordfile") ||
+		!strings.Contains(bwKeychainData, "bw-duriantouch") {
+		t.Fatalf("initialized bw-keychain.sh is incomplete:\n%s", bwKeychainData)
+	}
+	if runtime.GOOS != "windows" {
+		assertFileMode(t, bwKeychain, 0o755)
 	}
 	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
 		t.Fatalf(".git was not initialized: %v", err)

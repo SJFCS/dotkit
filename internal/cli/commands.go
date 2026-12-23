@@ -19,6 +19,8 @@ var dotkitCommandOrder = []string{
 	"init",
 	"add",
 	"edit",
+	"list-file",
+	"vim-wrapper",
 	"encrypt",
 	"decrypt",
 	"apply",
@@ -50,6 +52,8 @@ func (a *App) newRootCommand() *cobra.Command {
 		a.newUnapplyCommand(),
 		a.newAddCommand(),
 		a.newEditCommand(),
+		a.newListFileCommand(),
+		a.newVimWrapperCommand(),
 		a.newEncryptCommand("encrypt"),
 		a.newEncryptCommand("decrypt"),
 	)
@@ -59,7 +63,7 @@ func (a *App) newRootCommand() *cobra.Command {
 		switch command.Name() {
 		case "init":
 			command.GroupID = "setup"
-		case "add", "edit":
+		case "add", "edit", "list-file", "vim-wrapper":
 			command.GroupID = "config"
 		case "encrypt", "decrypt":
 			command.GroupID = "crypto"
@@ -291,6 +295,37 @@ func (a *App) newEditCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&root, "root", "", "dotfile repository root")
+	return command
+}
+
+func (a *App) newListFileCommand() *cobra.Command {
+	options := listFileOptions{}
+	command := &cobra.Command{
+		Use:   "list-file",
+		Short: "List managed target files",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return a.commandListFile(options)
+		},
+	}
+	command.Flags().StringArrayVarP(&options.hosts, "host", "f", nil, "host declaration file (repeatable)")
+	command.Flags().StringVar(&options.root, "root", "", "dotfile repository root")
+	return command
+}
+
+func (a *App) newVimWrapperCommand() *cobra.Command {
+	options := vimWrapperOptions{}
+	command := &cobra.Command{
+		Use:   "vim-wrapper",
+		Short: "Select host files and print a Zsh Vim wrapper",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return a.commandVimWrapper(options)
+		},
+	}
+	command.Flags().StringArrayVarP(&options.hosts, "host", "f", nil, "host declaration file (repeatable; skips selection)")
+	command.Flags().StringVar(&options.root, "root", "", "dotfile repository root")
+	command.Flags().BoolVar(&options.all, "all", false, "use all host files without prompting")
 	return command
 }
 

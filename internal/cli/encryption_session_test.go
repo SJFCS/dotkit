@@ -66,8 +66,9 @@ func TestAcquireEncryptionSessionRunsCommandAndCapturesOutput(t *testing.T) {
 		Root: root,
 		Encryption: config.EncryptionSettings{
 			Session: &config.EncryptionSessionSettings{
-				Env:     "BW_SESSION",
-				Command: config.RunTemplate{unlock, "unlock", "--raw"},
+				Env:         "BW_SESSION",
+				Interactive: true,
+				Command:     config.RunTemplate{unlock, "unlock", "--raw"},
 			},
 		},
 	}
@@ -99,6 +100,49 @@ func TestAcquireEncryptionSessionRunsCommandAndCapturesOutput(t *testing.T) {
 	}
 	if got := strings.Count(string(mustRead(t, logPath)), "unlock --raw"); got != 2 {
 		t.Fatalf("unlock invocations = %d, want 2", got)
+	}
+}
+
+func TestAcquireEncryptionSessionSkipsInteractiveRunnerWhenDisabled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell session command")
+	}
+	t.Setenv("BW_SESSION", "")
+	root := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "unlock.log")
+	unlock := writeSessionUnlockScript(t, logPath)
+	cfg := &config.Config{
+		Root: root,
+		Encryption: config.EncryptionSettings{
+			Session: &config.EncryptionSessionSettings{
+				Env:     "BW_SESSION",
+				Command: config.RunTemplate{unlock, "unlock", "--raw"},
+			},
+		},
+	}
+	app := &App{Stdin: strings.NewReader(""), Stderr: io.Discard}
+	called := false
+
+	env, ran, err := app.acquireEncryptionSession(
+		context.Background(),
+		cfg,
+		func(context.Context, int, *exec.Cmd) error {
+			called = true
+			return nil
+		},
+		7,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("interactive runner was called with interactive disabled")
+	}
+	if env["BW_SESSION"] != testSessionToken || !ran {
+		t.Fatalf("session = %#v, ran=%t", env, ran)
+	}
+	if got := strings.Count(string(mustRead(t, logPath)), "unlock --raw"); got != 1 {
+		t.Fatalf("unlock invocations = %d, want 1", got)
 	}
 }
 
@@ -444,6 +488,7 @@ func appendSessionConfig(t *testing.T, root, envName string, command []string) {
 	builder.Write(data)
 	builder.WriteString("  session:\n")
 	fmt.Fprintf(&builder, "    env: %s\n", envName)
+	builder.WriteString("    interactive: true\n")
 	builder.WriteString("    command:\n")
 	for _, part := range command {
 		fmt.Fprintf(&builder, "      - %q\n", part)

@@ -15,6 +15,34 @@ type directoryEntry struct {
 	directory      bool
 }
 
+func TargetFiles(cfg *config.Config, rule config.ConfigRule, platform string) ([]string, error) {
+	target, ok := config.PlatformTarget(rule, platform)
+	if !ok {
+		return nil, nil
+	}
+	source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
+	target = filepath.Clean(cfg.ResolveTargetPath(target))
+	info, err := os.Lstat(source)
+	if err != nil {
+		return nil, fmt.Errorf("config source %s: %w", source, err)
+	}
+	if !info.IsDir() {
+		return []string{target}, nil
+	}
+	entries, err := planDirectoryEntries(source, rule.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.directory {
+			continue
+		}
+		files = append(files, filepath.Join(target, entry.targetRelative))
+	}
+	return files, nil
+}
+
 func planDirectoryEntries(sourceRoot string, excludes []string) ([]directoryEntry, error) {
 	var entries []directoryEntry
 	outputs := map[string]string{}

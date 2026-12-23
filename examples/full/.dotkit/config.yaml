@@ -59,7 +59,7 @@ hooks:
   defaults:
     working_dir: ""
     timeout: 60s
-    interactive: true
+    interactive: false
     continue_on_error: false
 
 encryption:
@@ -71,8 +71,13 @@ encryption:
   timeout: 60s
   session:
     env: BW_SESSION
+    interactive: false
     command:
-      - bw
-      - unlock
-      - --raw
+      - ./.dotkit/hooks/encryption/bw-keychain.sh
+    # Native bw unlock alternative:
+    # interactive: true
+    # command:
+    #   - bw
+    #   - unlock
+    #   - --raw
     timeout: 2m

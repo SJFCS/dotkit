@@ -516,10 +516,10 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.state == ItemRunning {
 			m.errors[msg.item] = ""
 		}
-		if msg.state == ItemRunning && !m.canceling {
+		if msg.state == ItemFailed {
 			m.selectItem(msg.item)
 		}
-		if msg.state == ItemFailed {
+		if msg.state == ItemRunning && !m.canceling {
 			m.selectItem(msg.item)
 		}
 		m.refreshDetailContent()
@@ -560,6 +560,9 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		})
 	case interactiveFinishedMsg:
 		m.interactiveRun = false
+		if m.mouseEnabled {
+			return m, tea.EnableMouseCellMotion
+		}
 		return m, nil
 	}
 	return m, nil
@@ -826,7 +829,12 @@ func (m *dashboardModel) selectItem(itemIndex int) {
 		return
 	}
 	appIndex := m.appForItem(itemIndex)
-	m.expandedApps[appIndex] = true
+	if !m.expandedApps[appIndex] {
+		m.focusApp(appIndex)
+		m.follow = true
+		m.refreshDetailContent()
+		return
+	}
 	rows := m.buildRows()
 	for index, row := range rows {
 		if row.kind == rowItem && row.item == itemIndex {
@@ -1410,11 +1418,15 @@ func (m *dashboardModel) renderAppRow(appIndex int, innerWidth int, selected boo
 	if expanded {
 		glyph = "▾"
 	}
+	prefix := glyph
+	if m.appBusy(appIndex) {
+		prefix = glyph + " " + ansi.Strip(m.spinner.View())
+	}
 	appName := strings.TrimSpace(m.apps[appIndex].Name)
 	if appName == "" {
 		appName = "App"
 	}
-	left := glyph + " " + appName
+	left := prefix + " " + appName
 	summary := m.appSummary(appIndex)
 	leftWidth := innerWidth - ansi.StringWidth(summary) - 1
 	if leftWidth < 4 {
@@ -1428,6 +1440,21 @@ func (m *dashboardModel) renderAppRow(appIndex int, innerWidth int, selected boo
 	}
 	return m.theme.Accent.Render(left) +
 		m.theme.Muted.Render(strings.Repeat(" ", gap)+summary)
+}
+
+func (m *dashboardModel) appBusy(appIndex int) bool {
+	for _, itemRange := range m.ranges {
+		if itemRange.app != appIndex {
+			continue
+		}
+		for itemIndex := itemRange.start; itemIndex < itemRange.end; itemIndex++ {
+			switch m.states[itemIndex] {
+			case ItemChecking, ItemRunning:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *dashboardModel) appSummary(appIndex int) string {

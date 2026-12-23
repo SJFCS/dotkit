@@ -37,7 +37,7 @@ host: alice-macbook
 
 `init` 支持两种模式：
 
-- `local`：在本地创建仓库，写入默认 `config.yaml`、主机声明、可执行的 `.dotkit/hooks/encryption/age.sh` 和 `.gitignore`；
+- `local`：在本地创建仓库，写入默认 `config.yaml`、主机声明、可执行的 `.dotkit/hooks/encryption/age.sh`、`.dotkit/hooks/encryption/bw-keychain.sh` 和 `.gitignore`；
 - `git`：拉取 Git 仓库并校验 `.dotkit/config.yaml`。
 
 直接运行 `dotkit init` 会通过 Charm Huh 交互界面选择“本地初始化”或“从 Git 仓库拉取”；选择 Git 后继续输入仓库地址。非交互执行时可以显式指定：
@@ -70,11 +70,13 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 | `dotkit unapply [-f HOST.yaml] [--skip-packages\|--skip-config] [--force] [--dry-run] [--yes]` | 撤销 apply：恢复 dotfile，并默认卸载所选应用声明的软件包 |
 | `dotkit add SOURCE [--name NAME] [--permissions 0755] [--replace]` | 登记 dotfile；`--replace` 仅部署该 dotfile |
 | `dotkit edit PATH`                                                               | 编辑已登记的源文件                         |
+| `dotkit list-file [-f HOST.yaml ...]`                                             | 列出所选主机管理的目标文件                 |
+| `dotkit vim-wrapper [-f HOST.yaml ...] [--all]`                                   | 交互选择 hosts 文件并输出 Vim 包装函数     |
 | `dotkit encrypt [PATH...]`                                                       | 原地加密明文文件并自动更新加密规则         |
 | `dotkit decrypt [PATH...]`                                                       | 原地解密已配置的加密文件                   |
 | `dotkit completion bash\|zsh\|fish\|powershell`                                   | 输出 Shell 补全脚本                        |
 
-未传 `-f` 时，`apply/unapply` 根据当前 `user`、`os`、`distro`、`hostname`、`arch` 匹配 `hosts` 配置。显式传入 `-f` 时不重新判断主机条件。
+`apply`、`unapply`、`list-file` 和 `vim-wrapper` 未传 `-f` 时，根据当前 `user`、`os`、`distro`、`hostname`、`arch` 匹配 `hosts` 配置。显式传入 `-f` 时不重新判断主机条件。
 
 `apply` 和 `unapply` 默认展示声明状态并要求确认；`--dry-run` 完成检测后退出，不创建状态目录或修改文件。执行失败默认立即停止，不承诺回滚已完成的包安装或 Hook；修复问题后重跑会根据当前状态重新生成计划。
 
@@ -288,7 +290,7 @@ Hook 只支持四个生命周期阶段：`pre_install`、`post_install`、`pre_u
   hooks:
     pre_install:
       - run: ./.dotkit/hooks/example/pre-install.sh
-        interactive: true
+        interactive: false
         timeout: 30s
         working_dir: ~/.config
         env:
@@ -323,10 +325,15 @@ encryption:
   timeout: 60s
   session:
     env: BW_SESSION
+    interactive: false
     command:
-      - bw
-      - unlock
-      - --raw
+      - ./.dotkit/hooks/encryption/bw-keychain.sh
+    # Native bw unlock alternative:
+    # interactive: true
+    # command:
+    #   - bw
+    #   - unlock
+    #   - --raw
     timeout: 2m
 ```
 
@@ -414,18 +421,36 @@ dotkit 每次先把输入复制到目标同目录临时文件，脚本成功并�
 encryption:
   session:
     env: BW_SESSION
+    interactive: false
     command:
-      - bw
-      - unlock
-      - --raw
+      - ./.dotkit/hooks/encryption/bw-keychain.sh
+    # Native bw unlock alternative:
+    # interactive: true
+    # command:
+    #   - bw
+    #   - unlock
+    #   - --raw
     timeout: 2m
 ```
 
 - `session.env` 默认是 `BW_SESSION`。环境变量已有非空值时直接复用，不执行命令。
+- `session.interactive` 默认为 `false`，解锁命令以非交互方式执行；设为 `true` 时 TUI 会临时释放终端。
 - 环境变量缺失时才执行 `session.command`。命令的标准输出会去掉末尾换行后作为会话值，不会写入日志、状态或命令行参数；标准错误和密码提示保留给终端显示。在 TUI 中执行时会临时释放终端，因此 `bw` 等工具可以正常交互。
 - 同一个计划只执行一次授权命令，后续所有加解密操作复用该会话。
 - 未配置 `session`，或 `session` 中没有配置 `command` 时，dotkit 不会调用 `bw unlock` 或其他解锁命令，只允许使用环境中已有的 `BW_SESSION`；直接通过 `DOTKIT_AGE_PUBLIC_KEY` 或 `DOTKIT_AGE_PRIVATE_KEY` 提供密钥的方式仍然有效。
 - `dotkit encrypt`、`dotkit decrypt` 和 `dotkit edit` 在需要调用加密适配器时也使用同一套会话授权逻辑。
+
+### Bitwarden Keychain 解锁脚本
+
+`init` 会写入 `.dotkit/hooks/encryption/bw-keychain.sh`，它只负责从 macOS Keychain 读取主密码并执行 `bw unlock --raw`。默认配置的 `session.command` 直接调用它，因此不需要在 zsh 中维护解锁函数，也不依赖交互式 Shell。
+
+脚本读取 Keychain 服务 `bw-duriantouch`、账号为当前 `$USER` 的主密码，再通过 `bw unlock --passwordfile <(...)` 交给 Bitwarden CLI；密码不会出现在命令行参数中。可以手动调用：
+
+```bash
+./.dotkit/hooks/encryption/bw-keychain.sh
+```
+
+`bw-keychain.sh` 只读取 Keychain 中已保存的主密码并解锁；没有保存主密码时会直接失败。
 
 ### 仓库自带的 age 脚本
 
@@ -448,7 +473,7 @@ export BW_SESSION="$(bw unlock --raw)"
 dotkit decrypt .configs/app/secret
 ```
 
-配置了 `encryption.session` 时，在 TUI 中按回车执行计划或运行加解密命令即可触发授权，`age.sh` 只读取 dotkit 注入或环境中已有的 `BW_SESSION`，不会自己执行 `bw unlock`。
+配置了 `encryption.session` 时，在 TUI 中按回车执行计划或运行加解密命令即可触发授权，`age.sh` 只读取 dotkit 注入或环境中已有的 `BW_SESSION`，不会自己执行 `bw unlock`；默认会话命令由 `bw-keychain.sh` 负责。
 
 Bitwarden 模式需要 `bw` 和 `jq`。可用以下环境变量覆盖默认值：
 
@@ -481,6 +506,43 @@ dotkit add ~/.config/app/config.tmpl --replace
 ### edit
 
 `edit` 接受已登记目标、源文件或目录内文件。未登记的路径会提示先执行 `dotkit add`。
+
+### list-file
+
+`list-file` 输出所选应用在当前平台上会部署的目标文件绝对路径，排序并去重后每行一个，可直接传给 `dotkit edit`。目录规则按部署语义展开，应用 `exclude`，并把 `.tmpl` 映射为去除后缀后的部署路径；命令只读取配置和源文件，不修改状态或目标文件。
+
+- `-f/--host` 可重复使用，多个主机文件中的应用取并集并去重；不传时按当前机器事实匹配主机。
+- 没有可列出的目标时输出为空并以状态码 `0` 退出。
+- 源文件缺失或目录内模板部署名冲突时返回错误。
+
+在 Zsh 中可直接生成数组：
+
+```zsh
+managed=("${(@f)$(dotkit list-file -f .dotkit/hosts/macbook.yaml -f .dotkit/hosts/laptop.yaml)}")
+```
+
+在 Bash 中可使用：
+
+```bash
+mapfile -t managed < <(dotkit list-file -f .dotkit/hosts/macbook.yaml -f .dotkit/hosts/laptop.yaml)
+```
+
+### vim-wrapper
+
+`vim-wrapper` 输出一段 Zsh 函数，可直接加载到当前 Shell：
+
+```zsh
+eval "$(dotkit vim-wrapper)"
+```
+
+运行后会列出 `.dotkit/hosts` 下的主机声明文件并进入多选界面：`空格` 切换选中，`/` 过滤，`回车` 确认；默认选中全部 hosts 文件。交互界面输出到终端，标准输出只保留生成的脚本，因此可直接配合 `eval "$( ... )"` 使用。
+
+生成内容会把仓库根路径 `dotkit_root` 和选中的 hosts 文件写入脚本顶部的 `dotkit_host_files` 数组，再定义 `vim` 包装函数，不会展开写入目标文件列表。函数在传入单个普通文件参数时，会用这些 hosts 文件调用 `dotkit list-file`，命中的目标交给 `dotkit edit`；其他情况原样执行 `command vim "$@"`。多文件或带 Vim 参数的命令不会经过 `dotkit edit`。
+
+- `-f/--host` 可重复使用，直接指定一个或多个 hosts 文件并跳过交互；`--root` 指定仓库根目录。
+- `--all` 使用全部 hosts 文件并跳过交互，适合脚本或非交互环境。
+- `dotkit_host_files` 可在生成后手动调整；修改 hosts 选择后需要重新执行 `vim-wrapper`。
+- 目标文件由 `vim` 包装函数实时调用 `list-file` 获取，新增或修改 dotfile 后无需重新生成脚本。
 
 ### unapply
 

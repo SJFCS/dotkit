@@ -158,6 +158,7 @@ func TestLoadEncryptionSessionSettings(t *testing.T) {
 	data := `encryption:
   session:
     env: CUSTOM_SESSION
+    interactive: true
     command: [bw, unlock, --raw]
     timeout: 90s
 `
@@ -176,6 +177,9 @@ func TestLoadEncryptionSessionSettings(t *testing.T) {
 	}
 	if got := strings.Join(cfg.Encryption.SessionCommand(), " "); got != "bw unlock --raw" {
 		t.Fatalf("session command = %q", got)
+	}
+	if !cfg.Encryption.SessionInteractive() {
+		t.Fatal("session interactive = false, want true")
 	}
 	if cfg.Encryption.SessionTimeout() != 90*time.Second {
 		t.Fatalf("session timeout = %s", cfg.Encryption.SessionTimeout())
@@ -202,6 +206,9 @@ func TestLoadEncryptionSessionDefaults(t *testing.T) {
 	}
 	if cfg.Encryption.SessionTimeout() != 2*time.Minute {
 		t.Fatalf("session timeout = %s, want 2m", cfg.Encryption.SessionTimeout())
+	}
+	if cfg.Encryption.SessionInteractive() {
+		t.Fatal("session interactive = true, want false")
 	}
 	if len(cfg.Encryption.SessionCommand()) != 0 {
 		t.Fatalf("session command = %#v, want empty", cfg.Encryption.SessionCommand())

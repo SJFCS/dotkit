@@ -411,6 +411,8 @@ func TestCobraHelpUsesFixedGroupAndCommandOrder(t *testing.T) {
 		{"Initialization:", "init"},
 		{"Configuration:", "add"},
 		{"Configuration:", "edit"},
+		{"Configuration:", "list-file"},
+		{"Configuration:", "vim-wrapper"},
 		{"Encryption:", "encrypt"},
 		{"Encryption:", "decrypt"},
 		{"Apply & Unapply:", "apply"},

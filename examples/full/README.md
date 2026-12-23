@@ -23,7 +23,9 @@ examples/full/
     │   ├── example-base.yaml
     │   └── example.yaml
     ├── hosts/example.yaml
-    ├── hooks/encryption/age.sh
+    ├── hooks/encryption/
+    │   ├── age.sh
+    │   └── bw-keychain.sh
     └── config.yaml
 ```
 
