@@ -40,7 +40,7 @@ host: alice-macbook
 - `local`：在本地创建仓库，写入默认 `config.yaml`、主机声明、可执行的 `.dotkit/hooks/encryption/age.sh`、`.dotkit/hooks/encryption/bw-keychain.sh` 和 `.gitignore`；
 - `git`：拉取 Git 仓库并校验 `.dotkit/config.yaml`。
 
-直接运行 `dotkit init` 会通过 Charm Huh 交互界面选择“本地初始化”或“从 Git 仓库拉取”；选择 Git 后继续输入仓库地址。非交互执行时可以显式指定：
+直接运行 `dotkit init` 会进入 Bubble Tea 初始化向导：用 `↑/↓` 或 `Tab` 移动焦点，`空格` 选择本地/Git 模式或切换是否写入本机配置，`回车` 进入下一步；选择 Git 后继续输入仓库地址。非交互执行时可以显式指定：
 
 ```bash
 dotkit init --print-config

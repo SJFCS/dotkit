@@ -393,28 +393,19 @@ func (m *initWizardModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch current {
 	case initStepLocation:
-		if m.locationHasMode() && m.focus == 0 {
-			switch key {
-			case "left", "h":
+		if m.locationHasMode() && (m.focus == 0 || m.focus == 1) && key == " " {
+			switch m.focus {
+			case 0:
 				m.setMode("local")
-			case "right", "l":
+			case 1:
 				m.setMode("git")
-			case " ":
-				if m.mode == "git" {
-					m.setMode("local")
-				} else {
-					m.setMode("git")
-				}
 			}
 			return m, nil
 		}
 	case initStepMachine:
-		if m.focus == 0 {
-			switch key {
-			case "left", "h", "right", "l", " ":
-				m.writeMachine = !m.writeMachine
-				m.errText = ""
-			}
+		if m.focus == 0 && key == " " {
+			m.writeMachine = !m.writeMachine
+			m.errText = ""
 			return m, nil
 		}
 	}
@@ -445,8 +436,13 @@ func (m *initWizardModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *initWizardModel) handleEnter() (tea.Model, tea.Cmd) {
 	switch m.currentStep() {
 	case initStepLocation:
-		if m.locationHasMode() && m.focus == 0 {
-			m.focus = 1
+		if m.locationHasMode() && (m.focus == 0 || m.focus == 1) {
+			if m.focus == 0 {
+				m.setMode("local")
+			} else {
+				m.setMode("git")
+			}
+			m.focus = 2
 			m.syncInputFocus()
 			return m, nil
 		}
@@ -717,7 +713,7 @@ func (m *initWizardModel) stepControlCount() int {
 	switch m.currentStep() {
 	case initStepLocation:
 		if m.locationHasMode() {
-			return 2
+			return 3
 		}
 		return 1
 	case initStepGit:
@@ -761,8 +757,10 @@ func (m *initWizardModel) allInputs() []*textinput.Model {
 func (m *initWizardModel) focusedInput() *textinput.Model {
 	switch m.currentStep() {
 	case initStepLocation:
-		if m.locationHasMode() && m.focus == 0 {
-			return nil
+		if m.locationHasMode() {
+			if m.focus != 2 {
+				return nil
+			}
 		}
 		return &m.directoryInput
 	case initStepGit:
@@ -1007,12 +1005,11 @@ func (m *initWizardModel) renderEditingBody(innerWidth, innerHeight int) []strin
 		case m.existingGit:
 			lines = append(lines, m.theme.Warning.Render("! Existing Git repository detected; continuing will write dotkit config"))
 		default:
-			modeFocused := m.locationHasMode() && m.focus == 0
-			lines = append(lines, m.renderChoice("Local initialization", m.mode != "git", modeFocused, innerWidth))
-			lines = append(lines, m.renderChoice("Fetch from Git repository", m.mode == "git", modeFocused, innerWidth))
-			if modeFocused {
-				lines = append(lines, m.theme.Muted.Render("  ←/→ or space to switch mode"))
-			}
+			modeLocalFocused := m.locationHasMode() && m.focus == 0
+			modeGitFocused := m.locationHasMode() && m.focus == 1
+			lines = append(lines, m.theme.FieldLabel.Render("Mode"))
+			lines = append(lines, m.renderChoice("Local initialization", m.mode != "git", modeLocalFocused, innerWidth))
+			lines = append(lines, m.renderChoice("Fetch from Git repository", m.mode == "git", modeGitFocused, innerWidth))
 		}
 		appendBlank()
 		appendField("Repository directory", &m.directoryInput, m.focusedInput() == &m.directoryInput)
@@ -1027,11 +1024,7 @@ func (m *initWizardModel) renderEditingBody(innerWidth, innerHeight int) []strin
 		appendWrapped("Detected machine details can be edited; choose whether to write a host declaration.", m.theme.Muted)
 		appendBlank()
 		toggleFocused := m.focus == 0
-		lines = append(lines, m.renderChoice("Write local machine config", m.writeMachine, toggleFocused, innerWidth))
-		lines = append(lines, m.renderChoice("Do not write local machine config", !m.writeMachine, toggleFocused, innerWidth))
-		if toggleFocused {
-			lines = append(lines, m.theme.Muted.Render("  ←/→ or space to switch"))
-		}
+		lines = append(lines, m.renderCheckbox("Write local machine config", m.writeMachine, toggleFocused, innerWidth))
 		if m.writeMachine {
 			appendBlank()
 			labels := []string{"Username", "Operating system", "Distribution", "Hostname", "Architecture", "Host config name"}
@@ -1057,6 +1050,24 @@ func (m *initWizardModel) renderChoice(label string, selected, focused bool, inn
 	text := "  " + bullet + label
 	if focused {
 		text = "❯ " + bullet + label
+	}
+	return m.renderSelectable(text, selected, focused, innerWidth)
+}
+
+func (m *initWizardModel) renderCheckbox(label string, checked, focused bool, innerWidth int) string {
+	mark := "[ ]"
+	if checked {
+		mark = "[x]"
+	}
+	text := "  " + mark + " " + label
+	if focused {
+		text = "❯ " + mark + " " + label
+	}
+	return m.renderSelectable(text, checked, focused, innerWidth)
+}
+
+func (m *initWizardModel) renderSelectable(text string, selected, focused bool, innerWidth int) string {
+	if focused {
 		if selected {
 			return m.theme.SelectedText.Width(innerWidth).Render(ansi.Truncate(text, innerWidth, "…"))
 		}
@@ -1204,7 +1215,15 @@ func (m *initWizardModel) footerHints() []KeyHint {
 	}
 	hints := make([]KeyHint, 0, 4)
 	if m.stepControlCount() > 1 {
-		hints = append(hints, KeyHint{Key: "tab/↑↓", Label: "Switch"})
+		hints = append(hints, KeyHint{Key: "↑↓/tab", Label: "Move"})
+	}
+	switch m.currentStep() {
+	case initStepLocation:
+		if m.locationHasMode() {
+			hints = append(hints, KeyHint{Key: "space", Label: "Select"})
+		}
+	case initStepMachine:
+		hints = append(hints, KeyHint{Key: "space", Label: "Toggle"})
 	}
 	hints = append(hints, KeyHint{Key: "enter", Label: "Next"})
 	if m.step > 0 {
