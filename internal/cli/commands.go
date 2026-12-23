@@ -1,8 +1,34 @@
 package cli
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/spf13/cobra"
+)
+
+var dotkitCommandGroups = []*cobra.Group{
+	{ID: "setup", Title: "初始化:"},
+	{ID: "config", Title: "配置:"},
+	{ID: "crypto", Title: "加解密:"},
+	{ID: "apply", Title: "应用与撤销:"},
+	{ID: "other", Title: "其他:"},
+}
+
+var dotkitCommandOrder = []string{
+	"init",
+	"add",
+	"edit",
+	"encrypt",
+	"decrypt",
+	"apply",
+	"unapply",
+	"help",
+	"completion",
+}
 
 func (a *App) newRootCommand() *cobra.Command {
+	cobra.EnableCommandSorting = false
 	root := &cobra.Command{
 		Use:           "dotkit",
 		Short:         "声明式 dotfile、软件包与 Hook 管理工具",
@@ -17,12 +43,7 @@ func (a *App) newRootCommand() *cobra.Command {
 	root.SetOut(a.Stdout)
 	root.SetErr(a.Stderr)
 	root.SetUsageTemplate(usageTemplate)
-	root.AddGroup(
-		&cobra.Group{ID: "setup", Title: "初始化:"},
-		&cobra.Group{ID: "config", Title: "配置与加密:"},
-		&cobra.Group{ID: "apply", Title: "应用与撤销:"},
-		&cobra.Group{ID: "other", Title: "其他:"},
-	)
+	root.AddGroup(dotkitCommandGroups...)
 	root.AddCommand(
 		a.newInitCommand(),
 		a.newApplyCommand(),
@@ -38,8 +59,10 @@ func (a *App) newRootCommand() *cobra.Command {
 		switch command.Name() {
 		case "init":
 			command.GroupID = "setup"
-		case "add", "edit", "encrypt", "decrypt":
+		case "add", "edit":
 			command.GroupID = "config"
+		case "encrypt", "decrypt":
+			command.GroupID = "crypto"
 		case "apply", "unapply":
 			command.GroupID = "apply"
 		default:
@@ -85,9 +108,7 @@ const usageTemplate = `用法:{{if .Runnable}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
   {{.CommandPath}} [command]{{end}}{{if .HasAvailableSubCommands}}
 
-{{$cmds := .Commands}}{{range $group := .Groups}}
-{{$group.Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name "help")))}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
+{{dotkitCommandGroups .}}{{end}}{{if .HasAvailableLocalFlags}}
 
 参数:
 {{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
@@ -97,6 +118,91 @@ const usageTemplate = `用法:{{if .Runnable}}
 
 使用 "{{.CommandPath}} [command] --help" 查看命令帮助。{{end}}
 `
+
+func init() {
+	cobra.AddTemplateFunc("dotkitCommandGroups", dotkitCommandGroupsText)
+}
+
+func dotkitCommandGroupsText(command *cobra.Command) string {
+	if !command.HasAvailableSubCommands() {
+		return ""
+	}
+	available := func(sub *cobra.Command) bool {
+		return sub.IsAvailableCommand() || sub.Name() == "help"
+	}
+	groups := command.Groups()
+	if len(groups) == 0 {
+		var lines []string
+		for _, sub := range command.Commands() {
+			if !available(sub) {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("  %-*s %s", sub.NamePadding(), sub.Name(), sub.Short))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	byName := map[string]*cobra.Command{}
+	for _, sub := range command.Commands() {
+		if available(sub) {
+			byName[sub.Name()] = sub
+		}
+	}
+	ordered := make([]*cobra.Command, 0, len(byName))
+	seen := map[string]bool{}
+	for _, name := range dotkitCommandOrder {
+		if sub, ok := byName[name]; ok {
+			ordered = append(ordered, sub)
+			seen[name] = true
+		}
+	}
+	for _, sub := range command.Commands() {
+		if available(sub) && !seen[sub.Name()] {
+			ordered = append(ordered, sub)
+		}
+	}
+
+	groupByID := map[string]*cobra.Group{}
+	for _, group := range command.Groups() {
+		groupByID[group.ID] = group
+	}
+	orderedGroups := make([]*cobra.Group, 0, len(groups))
+	for _, group := range dotkitCommandGroups {
+		if groupByID[group.ID] != nil {
+			orderedGroups = append(orderedGroups, groupByID[group.ID])
+		}
+	}
+	for _, group := range groups {
+		if !containsGroup(orderedGroups, group.ID) {
+			orderedGroups = append(orderedGroups, group)
+		}
+	}
+
+	var blocks []string
+	for _, group := range orderedGroups {
+		var lines []string
+		for _, sub := range ordered {
+			if sub.GroupID != group.ID {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf("  %-*s %s", sub.NamePadding(), sub.Name(), sub.Short))
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		blocks = append(blocks, group.Title+"\n"+strings.Join(lines, "\n"))
+	}
+	return strings.Join(blocks, "\n")
+}
+
+func containsGroup(groups []*cobra.Group, id string) bool {
+	for _, group := range groups {
+		if group.ID == id {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *App) newInitCommand() *cobra.Command {
 	options := initOptions{}

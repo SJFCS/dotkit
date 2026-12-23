@@ -43,6 +43,24 @@ func (a *App) commandInit(options initOptions) error {
 		return err
 	}
 	info, statErr := os.Stat(root)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if statErr == nil && !info.IsDir() {
+		return fmt.Errorf("%s 已存在且不是目录", root)
+	}
+	if a.useInitWizard() {
+		if statErr == nil {
+			dotkitRepo, err := a.isDotkitRepo(root)
+			if err != nil {
+				return err
+			}
+			if !dotkitRepo && !isGitRepo(root) {
+				return fmt.Errorf("目录 %s 已存在", root)
+			}
+		}
+		return a.commandInitTUI(options, root)
+	}
 	if statErr == nil {
 		if !info.IsDir() {
 			return fmt.Errorf("%s 已存在且不是目录", root)
@@ -79,9 +97,6 @@ func (a *App) commandInit(options initOptions) error {
 			return a.finishInit(root, hostName)
 		}
 		return fmt.Errorf("目录 %s 已存在", root)
-	}
-	if !os.IsNotExist(statErr) {
-		return statErr
 	}
 	if mode == "" {
 		mode, err = a.chooseInitMode()
@@ -147,33 +162,23 @@ func normalizeInitMode(mode string) (string, error) {
 }
 
 func (a *App) initializeLocal(root string, existingGit bool) (string, error) {
-	hostName, hostData, err := a.collectHostConfig()
+	values, hostData, err := a.collectHostConfig()
 	if err != nil {
 		return "", err
 	}
-	for _, path := range []string{
-		filepath.Join(root, ".dotkit", "applications"),
-		filepath.Join(root, ".dotkit", "hosts"),
-		filepath.Join(root, ".dotkit", "hooks", "encryption"),
-		filepath.Join(root, ".configs"),
-	} {
-		if err := os.MkdirAll(path, 0o755); err != nil {
-			return "", err
-		}
-	}
-	configPath := filepath.Join(root, ".dotkit", "config.yaml")
-	if err := os.WriteFile(configPath, []byte(defaultConfigYAML), 0o644); err != nil {
+	if err := a.ensureInitDirs(root); err != nil {
 		return "", err
 	}
-	ageScriptPath := filepath.Join(root, ".dotkit", "hooks", "encryption", "age.sh")
-	if err := os.WriteFile(ageScriptPath, defaultAgeScript, 0o755); err != nil {
+	configPath, err := a.writeInitConfig(root)
+	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(ageScriptPath, 0o755); err != nil {
+	ageScriptPath, err := a.writeInitAgeScript(root)
+	if err != nil {
 		return "", err
 	}
-	hostFile := filepath.Join(root, ".dotkit", "hosts", sanitizeAppName(hostName)+".yaml")
-	if err := os.WriteFile(hostFile, []byte(hostData), 0o644); err != nil {
+	hostFile, err := writeHostData(root, values.hostName, hostData)
+	if err != nil {
 		return "", err
 	}
 	if err := a.ensureGitignore(root); err != nil {
@@ -185,8 +190,14 @@ func (a *App) initializeLocal(root string, existingGit bool) (string, error) {
 		}
 	}
 	fmt.Fprintf(a.Stdout, "已初始化 %s\n", root)
-	fmt.Fprintf(a.Stdout, "配置文件：%s\n主机配置：%s\n加密脚本：%s\n", configPath, hostFile, ageScriptPath)
-	return hostName, nil
+	fmt.Fprintf(
+		a.Stdout,
+		"配置文件：%s\n主机配置：%s\n加密脚本：%s\n",
+		configPath,
+		hostFile,
+		ageScriptPath,
+	)
+	return values.hostName, nil
 }
 
 func (a *App) writeMachineConfig(root string) (string, error) {
@@ -203,10 +214,72 @@ func (a *App) writeMachineConfig(root string) (string, error) {
 		fmt.Fprintln(a.Stdout, "未写入机器配置。")
 		return "", nil
 	}
-	hostName, hostData, err := a.collectHostConfig()
+	values, hostData, err := a.collectHostConfig()
 	if err != nil {
 		return "", err
 	}
+	hostFile, err := writeHostData(root, values.hostName, hostData)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(a.Stdout, "已写入机器配置：%s\n", hostFile)
+	return values.hostName, nil
+}
+
+func (a *App) collectHostConfig() (machineInput, string, error) {
+	detected := a.hostFacts()
+	values, err := a.uiMachineInput(detected)
+	if err != nil {
+		return machineInput{}, "", err
+	}
+	return values, hostDataFor(values), nil
+}
+
+func hostDataFor(values machineInput) string {
+	return fmt.Sprintf(defaultHostYAML,
+		yamlString(values.hostName),
+		yamlString(values.username),
+		yamlString(values.operatingSystem),
+		yamlString(values.distro),
+		yamlString(values.hostname),
+		yamlString(values.architecture),
+	)
+}
+
+func (a *App) ensureInitDirs(root string) error {
+	for _, path := range []string{
+		filepath.Join(root, ".dotkit", "applications"),
+		filepath.Join(root, ".dotkit", "hosts"),
+		filepath.Join(root, ".dotkit", "hooks", "encryption"),
+		filepath.Join(root, ".configs"),
+	} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *App) writeInitConfig(root string) (string, error) {
+	configPath := filepath.Join(root, ".dotkit", "config.yaml")
+	if err := os.WriteFile(configPath, []byte(defaultConfigYAML), 0o644); err != nil {
+		return "", err
+	}
+	return configPath, nil
+}
+
+func (a *App) writeInitAgeScript(root string) (string, error) {
+	ageScriptPath := filepath.Join(root, ".dotkit", "hooks", "encryption", "age.sh")
+	if err := os.WriteFile(ageScriptPath, defaultAgeScript, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(ageScriptPath, 0o755); err != nil {
+		return "", err
+	}
+	return ageScriptPath, nil
+}
+
+func writeHostData(root, hostName, hostData string) (string, error) {
 	hostDir := filepath.Join(root, ".dotkit", "hosts")
 	if err := os.MkdirAll(hostDir, 0o755); err != nil {
 		return "", err
@@ -215,25 +288,11 @@ func (a *App) writeMachineConfig(root string) (string, error) {
 	if err := os.WriteFile(hostFile, []byte(hostData), 0o644); err != nil {
 		return "", err
 	}
-	fmt.Fprintf(a.Stdout, "已写入机器配置：%s\n", hostFile)
-	return hostName, nil
+	return hostFile, nil
 }
 
-func (a *App) collectHostConfig() (string, string, error) {
-	detected := a.hostFacts()
-	values, err := a.uiMachineInput(detected)
-	if err != nil {
-		return "", "", err
-	}
-	hostData := fmt.Sprintf(defaultHostYAML,
-		yamlString(values.hostName),
-		yamlString(values.username),
-		yamlString(values.operatingSystem),
-		yamlString(values.distro),
-		yamlString(values.hostname),
-		yamlString(values.architecture),
-	)
-	return values.hostName, hostData, nil
+func (a *App) writeHostFile(root string, values machineInput) (string, error) {
+	return writeHostData(root, values.hostName, hostDataFor(values))
 }
 
 func (a *App) cloneRepository(url, branch, root string) error {

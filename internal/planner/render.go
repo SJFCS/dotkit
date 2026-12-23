@@ -71,31 +71,21 @@ func (p *Plan) Print(writer io.Writer) {
 
 func buildPlanTree(operations []Operation, palette planPalette) []*planTreeNode {
 	var nodes []*planTreeNode
-	for index := 0; index < len(operations); {
-		app := operationApp(operations[index])
-		appNode := &planTreeNode{label: palette.app.Render(app)}
-		appEnd := index
-		for appEnd < len(operations) && operationApp(operations[appEnd]) == app {
-			groupName, groupStyle := operationGroup(operations[appEnd], palette)
-			groupEnd := appEnd
-			for groupEnd < len(operations) &&
-				operationApp(operations[groupEnd]) == app &&
-				operationGroupName(operations[groupEnd]) == groupName {
-				groupEnd++
-			}
+	for _, group := range GroupOperations(operations) {
+		appNode := &planTreeNode{label: palette.app.Render(group.App)}
+		for _, section := range group.Sections {
+			_, groupStyle := operationGroup(section.Operations[0], palette)
 			groupNode := &planTreeNode{
-				label: groupStyle.Render(fmt.Sprintf("%s (%d)", groupName, groupEnd-appEnd)),
+				label: groupStyle.Render(fmt.Sprintf("%s (%d)", section.Name, len(section.Operations))),
 			}
-			for _, operation := range operations[appEnd:groupEnd] {
+			for _, operation := range section.Operations {
 				groupNode.children = append(groupNode.children, &planTreeNode{
 					label: palette.id.Render("["+operation.ID+"]") + " " + palette.description.Render(operation.Description),
 				})
 			}
 			appNode.children = append(appNode.children, groupNode)
-			appEnd = groupEnd
 		}
 		nodes = append(nodes, appNode)
-		index = appEnd
 	}
 	return nodes
 }
@@ -114,51 +104,19 @@ func renderPlanTree(writer io.Writer, nodes []*planTreeNode, prefix string, pale
 	}
 }
 
-func operationApp(operation Operation) string {
-	if strings.TrimSpace(operation.App) == "" {
-		return "主机级"
-	}
-	return operation.App
-}
-
 func operationGroup(operation Operation, palette planPalette) (string, lipgloss.Style) {
 	switch operation.Kind {
 	case PackageInstall, PackageObserve:
-		return operationGroupName(operation), palette.packageGroup
+		return OperationGroupName(operation), palette.packageGroup
 	case PackageUninstall, PackageRelease:
-		return operationGroupName(operation), palette.cleanupGroup
+		return OperationGroupName(operation), palette.cleanupGroup
 	case Hook:
-		return operationGroupName(operation), palette.hookGroup
+		return OperationGroupName(operation), palette.hookGroup
 	case Deploy:
-		return operationGroupName(operation), palette.deployGroup
+		return OperationGroupName(operation), palette.deployGroup
 	case RestoreFile:
-		return operationGroupName(operation), palette.restoreGroup
+		return OperationGroupName(operation), palette.restoreGroup
 	default:
-		return operationGroupName(operation), palette.fallbackGroup
-	}
-}
-
-func operationGroupName(operation Operation) string {
-	switch operation.Kind {
-	case PackageInstall:
-		return "软件包安装"
-	case PackageObserve:
-		return "软件包登记"
-	case PackageUninstall:
-		return "软件包卸载"
-	case PackageRelease:
-		return "包引用清理"
-	case Deploy:
-		return "配置部署"
-	case RestoreFile:
-		return "配置恢复"
-	case Hook:
-		phase := strings.TrimSpace(operation.HookPhase)
-		if phase == "" {
-			phase = "hook"
-		}
-		return "Hook · " + phase
-	default:
-		return string(operation.Kind)
+		return OperationGroupName(operation), palette.fallbackGroup
 	}
 }

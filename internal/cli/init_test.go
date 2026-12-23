@@ -329,7 +329,7 @@ func TestCobraHelpAndShellCompletion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("help failed: %s", stderr)
 	}
-	for _, expected := range []string{"初始化:", "配置与加密:", "应用与撤销:", "init", "completion", "查看命令帮助"} {
+	for _, expected := range []string{"初始化:", "配置:", "加解密:", "应用与撤销:", "init", "completion", "查看命令帮助"} {
 		if !strings.Contains(stdout, expected) {
 			t.Fatalf("help output missing %q:\n%s", expected, stdout)
 		}
@@ -351,6 +351,58 @@ func TestCobraHelpAndShellCompletion(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "#compdef dotkit") {
 		t.Fatalf("unexpected zsh completion:\n%s", stdout[:min(len(stdout), 300)])
+	}
+}
+
+func TestCobraHelpUsesFixedGroupAndCommandOrder(t *testing.T) {
+	code, stdout, stderr := runRawApp(newTestApp(t.TempDir(), ""), "--help")
+	if code != 0 {
+		t.Fatalf("help failed: %s", stderr)
+	}
+	type entry struct {
+		group   string
+		command string
+	}
+	var got []entry
+	currentGroup := ""
+	for _, line := range strings.Split(stdout, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") && strings.HasSuffix(trimmed, ":") {
+			currentGroup = trimmed
+			if currentGroup == "用法:" || currentGroup == "参数:" || currentGroup == "全局参数:" {
+				currentGroup = ""
+			}
+			continue
+		}
+		if currentGroup == "" || !strings.HasPrefix(line, "  ") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) > 0 {
+			got = append(got, entry{group: currentGroup, command: fields[0]})
+		}
+	}
+	want := []entry{
+		{"初始化:", "init"},
+		{"配置:", "add"},
+		{"配置:", "edit"},
+		{"加解密:", "encrypt"},
+		{"加解密:", "decrypt"},
+		{"应用与撤销:", "apply"},
+		{"应用与撤销:", "unapply"},
+		{"其他:", "help"},
+		{"其他:", "completion"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("help entries = %#v, want %#v\n%s", got, want, stdout)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("help entry %d = %#v, want %#v\n%s", index, got[index], want[index], stdout)
+		}
 	}
 }
 

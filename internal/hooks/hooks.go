@@ -22,9 +22,41 @@ type Runner struct {
 	Stderr   io.Writer
 }
 
-func (r Runner) Run(ctx context.Context, hook config.Hook) error {
+type PreparedCommand struct {
+	Cmd       *exec.Cmd
+	parentCtx context.Context
+	runCtx    context.Context
+	cancel    context.CancelFunc
+	timeout   time.Duration
+	run       string
+}
+
+func (p *PreparedCommand) Close() {
+	if p != nil && p.cancel != nil {
+		p.cancel()
+	}
+}
+
+func (p *PreparedCommand) Run() error {
+	return p.Err(p.Cmd.Run())
+}
+
+func (p *PreparedCommand) Err(err error) error {
+	if err == nil {
+		return nil
+	}
+	if p.parentCtx.Err() != nil {
+		return p.parentCtx.Err()
+	}
+	if p.runCtx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("hook timed out after %s: %s", p.timeout, p.run)
+	}
+	return fmt.Errorf("hook failed (%s): %w", p.run, err)
+}
+
+func (r Runner) Prepare(ctx context.Context, hook config.Hook) (*PreparedCommand, error) {
 	if strings.TrimSpace(hook.Run) == "" {
-		return fmt.Errorf("hook has no run command")
+		return nil, fmt.Errorf("hook has no run command")
 	}
 	timeout := r.Defaults.Timeout.Duration
 	if hook.Timeout != nil && hook.Timeout.Duration > 0 {
@@ -34,18 +66,22 @@ func (r Runner) Run(ctx context.Context, hook config.Hook) error {
 		timeout = 60 * time.Second
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
-	commandText := hook.Run
 	if runtime.GOOS == "windows" {
-		commandText = "cmd /C " + commandText
+		command := exec.CommandContext(runCtx, "cmd", "/C", hook.Run)
+		return r.finishPrepare(ctx, runCtx, cancel, hook, timeout, command)
 	}
-	var command *exec.Cmd
-	if runtime.GOOS == "windows" {
-		command = exec.CommandContext(runCtx, "cmd", "/C", hook.Run)
-	} else {
-		command = exec.CommandContext(runCtx, "sh", "-c", commandText)
-	}
+	command := exec.CommandContext(runCtx, "sh", "-c", hook.Run)
+	return r.finishPrepare(ctx, runCtx, cancel, hook, timeout, command)
+}
+
+func (r Runner) finishPrepare(
+	parentCtx, runCtx context.Context,
+	cancel context.CancelFunc,
+	hook config.Hook,
+	timeout time.Duration,
+	command *exec.Cmd,
+) (*PreparedCommand, error) {
 	workingDir := hook.WorkingDir
 	if workingDir == "" {
 		workingDir = r.Defaults.WorkingDir
@@ -72,14 +108,21 @@ func (r Runner) Run(ctx context.Context, hook config.Hook) error {
 	}
 	command.Stdout = r.Stdout
 	command.Stderr = r.Stderr
-	if err := command.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if runCtx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("hook timed out after %s: %s", timeout, hook.Run)
-		}
-		return fmt.Errorf("hook failed (%s): %w", hook.Run, err)
+	return &PreparedCommand{
+		Cmd:       command,
+		parentCtx: parentCtx,
+		runCtx:    runCtx,
+		cancel:    cancel,
+		timeout:   timeout,
+		run:       hook.Run,
+	}, nil
+}
+
+func (r Runner) Run(ctx context.Context, hook config.Hook) error {
+	prepared, err := r.Prepare(ctx, hook)
+	if err != nil {
+		return err
 	}
-	return nil
+	defer prepared.Close()
+	return prepared.Run()
 }

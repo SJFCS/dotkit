@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"dotkit/internal/config"
@@ -9,6 +12,7 @@ import (
 	"dotkit/internal/fsutil"
 	"dotkit/internal/planner"
 	"dotkit/internal/state"
+	"dotkit/internal/tui"
 )
 
 type unapplyOptions struct {
@@ -25,6 +29,7 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 	if options.skipPackages && options.skipConfig {
 		return fmt.Errorf("--skip-packages and --skip-config cannot be used together")
 	}
+	ctx := a.context()
 	hostPath, root := options.host, options.root
 	dryRun, yes, force := options.dryRun, options.yes, options.force
 	cfg, err := a.loadConfig(root)
@@ -51,11 +56,22 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 		return err
 	}
 	plan.Hosts = []string{selection.Label}
-	plan.Print(a.Stdout)
-	if dryRun {
+	var checkpoint *state.Checkpoint
+	if !options.skipConfig {
+		checkpoint, err = store.ReadCheckpoint()
+		if err != nil {
+			return err
+		}
+	}
+	if len(plan.Operations) == 0 && checkpoint == nil {
+		(&planner.Plan{}).Print(a.Stdout)
 		return nil
 	}
-	if len(plan.Operations) == 0 {
+	if a.useDashboard() {
+		return a.commandUnapplyDashboard(ctx, cfg, plan, checkpoint, options)
+	}
+	plan.Print(a.Stdout)
+	if dryRun {
 		return nil
 	}
 	if !yes {
@@ -89,7 +105,6 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 	if err != nil {
 		return err
 	}
-	ctx := a.context()
 	if !options.skipConfig {
 		crypt := &crypto.Manager{Settings: cfg.Encryption, State: store, Root: cfg.Root}
 		if err := crypt.Recover(ctx); err != nil {
@@ -100,23 +115,153 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		switch operation.Kind {
-		case planner.RestoreFile:
-			if err := a.executeRestoreFile(cfg, store, operation); err != nil {
+		if err := a.executeUnapplyOperationWithIO(
+			ctx,
+			cfg,
+			store,
+			operation,
+			a.Stdout,
+			a.Stderr,
+		); err != nil {
+			return err
+		}
+	}
+	return store.Save()
+}
+
+func (a *App) commandUnapplyDashboard(
+	ctx context.Context,
+	cfg *config.Config,
+	plan *planner.Plan,
+	checkpoint *state.Checkpoint,
+	options unapplyOptions,
+) error {
+	tasks, refs := buildPlanDashboardTasks(plan, checkpoint)
+	dashboardOptions := tui.DashboardOptions{
+		Title:     "撤销计划",
+		Hosts:     plan.Hosts,
+		Preview:   options.dryRun,
+		AutoStart: options.yes,
+		Input:     a.Stdin,
+		Output:    a.Stdout,
+	}
+	result, err := a.runDashboard(ctx, dashboardOptions, tasks, func(
+		execCtx context.Context,
+		api tui.DashboardExecAPI,
+	) error {
+		return a.executeUnapplyDashboardTasks(execCtx, cfg, checkpoint, options, refs, api)
+	})
+	switch result.Status {
+	case tui.DashboardCanceled:
+		fmt.Fprintln(a.Stdout, "已取消。")
+		return nil
+	case tui.DashboardInterrupted:
+		return context.Canceled
+	case tui.DashboardFailed:
+		if err != nil {
+			return err
+		}
+		return errors.New("operation failed")
+	default:
+		return err
+	}
+}
+
+func (a *App) executeUnapplyDashboardTasks(
+	ctx context.Context,
+	cfg *config.Config,
+	checkpoint *state.Checkpoint,
+	options unapplyOptions,
+	refs []applyTaskRef,
+	api tui.DashboardExecAPI,
+) error {
+	lock, err := state.AcquireLock(cfg.StateDir())
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	store, err := state.Open(cfg.StateDir())
+	if err != nil {
+		return err
+	}
+	recoveryIndex := -1
+	if checkpoint != nil {
+		recoveryIndex = 0
+	}
+	if !options.skipConfig {
+		if recoveryIndex >= 0 {
+			api.SetState(recoveryIndex, tui.TaskRunning)
+			writer := api.Writer(recoveryIndex)
+			crypt := &crypto.Manager{
+				Settings: cfg.Encryption,
+				State:    store,
+				Root:     cfg.Root,
+				Stdout:   writer,
+				Stderr:   writer,
+			}
+			if err := crypt.Recover(ctx); err != nil {
+				api.Flush(recoveryIndex)
+				api.SetState(recoveryIndex, tui.TaskFailed)
 				return err
 			}
-		case planner.PackageUninstall:
-			fmt.Fprintf(a.Stdout, "→ %s\n", operation.Description)
-			if err := a.executePackageUninstall(ctx, cfg, store, operation); err != nil {
-				return err
+			api.Flush(recoveryIndex)
+			api.SetState(recoveryIndex, tui.TaskSuccess)
+		} else {
+			crypt := &crypto.Manager{
+				Settings: cfg.Encryption,
+				State:    store,
+				Root:     cfg.Root,
 			}
-		case planner.PackageRelease:
-			if err := a.executePackageRelease(store, operation); err != nil {
+			if err := crypt.Recover(ctx); err != nil {
 				return err
 			}
 		}
 	}
+	for index, ref := range refs {
+		if ref.recovery {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		api.SetState(index, tui.TaskRunning)
+		writer := api.Writer(index)
+		err := a.executeUnapplyOperationWithIO(
+			ctx,
+			cfg,
+			store,
+			ref.operation,
+			writer,
+			writer,
+		)
+		api.Flush(index)
+		if err != nil {
+			api.SetState(index, tui.TaskFailed)
+			return err
+		}
+		api.SetState(index, tui.TaskSuccess)
+	}
 	return store.Save()
+}
+
+func (a *App) executeUnapplyOperationWithIO(
+	ctx context.Context,
+	cfg *config.Config,
+	store *state.Store,
+	operation planner.Operation,
+	out, errOut io.Writer,
+) error {
+	switch operation.Kind {
+	case planner.RestoreFile:
+		return a.executeRestoreFile(cfg, store, operation)
+	case planner.PackageUninstall:
+		fmt.Fprintf(out, "→ %s\n", operation.Description)
+		return a.executePackageUninstallWithIO(ctx, cfg, store, operation, out, errOut)
+	case planner.PackageRelease:
+		return a.executePackageRelease(store, operation)
+	default:
+		return fmt.Errorf("unsupported unapply operation %s", operation.Kind)
+	}
 }
 
 func (a *App) buildUnapplyPlan(

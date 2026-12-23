@@ -8,6 +8,8 @@ import (
 
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/x/term"
+
+	"dotkit/internal/tui"
 )
 
 type uiOption struct {
@@ -55,6 +57,9 @@ func (a *App) uiMachineInput(detected map[string]string) (machineInput, error) {
 }
 
 func (a *App) tuiAvailable() bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
 	input, inputOK := a.Stdin.(*os.File)
 	output, outputOK := a.Stdout.(*os.File)
 	return inputOK && outputOK && term.IsTerminal(input.Fd()) && term.IsTerminal(output.Fd())
@@ -69,7 +74,7 @@ func (p *charmPrompt) requireTerminal() error {
 
 func (p *charmPrompt) runForm(fields ...huh.Field) error {
 	form := huh.NewForm(huh.NewGroup(fields...)).
-		WithTheme(huh.ThemeCatppuccin()).
+		WithTheme(tui.DefaultTheme().HuhTheme()).
 		WithInput(p.app.Stdin).
 		WithOutput(p.app.Stdout)
 	err := form.Run()

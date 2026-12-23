@@ -58,7 +58,7 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 
 ## 命令
 
-命令行由 Cobra 管理，帮助按初始化、配置与加密、应用与撤销分组显示；参数校验和 Bash、Zsh、Fish、PowerShell 补全均由框架生成。需要人工确认、选择或填写的操作使用 Huh/Bubble Tea 交互组件。
+命令行由 Cobra 管理，帮助按初始化、配置、加解密、应用与撤销分组显示；参数校验和 Bash、Zsh、Fish、PowerShell 补全均由框架生成。需要人工确认、选择或填写的操作使用 Huh/Bubble Tea 交互组件。
 
 | 命令                                                                                              | 行为                                       |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------ |
@@ -74,6 +74,17 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 未传 `-f` 时，`apply/unapply` 根据当前 `user`、`os`、`distro`、`hostname`、`arch` 匹配 `hosts` 配置。显式传入 `-f` 时不重新判断主机条件。
 
 `apply` 和 `unapply` 默认展示带有稳定 ID 的计划并要求确认；`--dry-run` 只展示计划，不创建状态目录或修改文件。执行失败默认立即停止，不承诺回滚已完成的包安装或 Hook；修复问题后重跑会根据当前状态重新生成计划。
+
+在终端中使用 `apply` 或 `unapply` 时，计划和任务日志显示在 Bubble Tea 面板中。任务按应用、操作类型、任务三级组织并默认折叠，顺序与计划一致：
+
+- `↑/↓` 或 `j/k` 选择分组或任务；
+- `空格`、`→` 或 `l` 展开，`←` 或 `h` 收起；
+- 审查阶段按 `Enter` 执行，`Esc` 或 `q` 取消，不会因展开操作误触发执行；
+- 执行中的任务会自动展开并定位，`PgUp/PgDn` 查看该任务日志；
+- `Ctrl+C` 取消当前任务及后续操作；再次按下可强制退出；
+- `--yes` 跳过审查直接执行，`--dry-run` 只预览折叠计划。
+
+输出不是终端或 `TERM=dumb` 时自动退回纯文本计划和日志，不输出全屏控制序列。交互式 Hook 会暂时交还终端给子进程，结束后恢复任务面板。
 
 `--skip-packages` 跳过包检查、安装、引用移除和卸载；`apply` 使用它时只处理配置与部署 Hook，`unapply` 使用它时只恢复配置并保留包状态。`--skip-config` 跳过配置部署、恢复和部署 Hook，只处理包。两项不能同时使用。
 
@@ -246,6 +257,8 @@ package_managers:
 - 其他退出码：检查失败，停止执行。
 
 未配置 `commands.installed` 时，dotkit 每次执行幂等安装命令，并把漂移状态标记为未知。由于无法确认包是否由 dotkit 首次安装，这种记录不会在 `unapply` 时自动卸载。
+
+计划生成阶段会实际执行已配置的安装检查：退出码 `0` 时只登记包引用，`1` 时生成安装任务；检查命令缺失时保持“状态未知”，不把猜测写成已安装或未安装。
 
 apply 的执行顺序为：`pre_install` Hook、包安装、`post_install` Hook、`pre_deploy` Hook、配置部署、`post_deploy` Hook。
 

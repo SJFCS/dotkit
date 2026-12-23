@@ -18,7 +18,21 @@ import (
 	"dotkit/internal/facts"
 	"dotkit/internal/packages"
 	"dotkit/internal/selector"
+	"dotkit/internal/tui"
 )
+
+type dashboardFunc func(
+	ctx context.Context,
+	options tui.DashboardOptions,
+	tasks []tui.Task,
+	executor tui.DashboardExecutor,
+) (tui.DashboardResult, error)
+
+type initWizardFunc func(
+	ctx context.Context,
+	options tui.InitOptions,
+	executor tui.InitExecutor,
+) (tui.InitResult, error)
 
 type App struct {
 	Stdin      io.Reader
@@ -29,6 +43,8 @@ type App struct {
 	Facts      map[string]string
 	PackageAPI packages.ManagerAPI
 	prompter   promptUI
+	dashboard  dashboardFunc
+	initWizard initWizardFunc
 	ctx        context.Context
 }
 
@@ -121,24 +137,79 @@ func (a *App) loadConfig(rootFlag string) (*config.Config, error) {
 }
 
 func (a *App) finishInit(root, knownHost string) error {
+	_, err := a.finishInitWith(root, knownHost, false, a.Stdout)
+	return err
+}
+
+func (a *App) finishInitWith(
+	root, knownHost string,
+	allowNoHost bool,
+	out io.Writer,
+) (string, error) {
 	cfg, err := config.Load(root)
 	if err != nil {
-		return err
+		return "", err
 	}
 	host, err := a.resolveLocalHost(cfg, knownHost)
 	if err != nil {
-		return err
+		if !allowNoHost {
+			return "", err
+		}
+		if err := config.SaveGlobal(config.Global{Workdir: root}); err != nil {
+			return "", err
+		}
+		path, err := config.GlobalConfigPath()
+		if err != nil {
+			return "", err
+		}
+		if out != nil {
+			fmt.Fprintf(out, "已将 %s 写入全局 workdir：%s\n", root, path)
+		}
+		return "", nil
 	}
 	if err := config.SaveGlobal(config.Global{Workdir: root, Host: host.Name}); err != nil {
-		return err
+		return "", err
 	}
 	path, err := config.GlobalConfigPath()
 	if err != nil {
-		return err
+		return "", err
 	}
-	fmt.Fprintf(a.Stdout, "已将 %s 写入全局 workdir：%s\n", root, path)
-	fmt.Fprintf(a.Stdout, "本机 host：%s\n", host.Name)
-	return nil
+	if out != nil {
+		fmt.Fprintf(out, "已将 %s 写入全局 workdir：%s\n", root, path)
+		fmt.Fprintf(out, "本机 host：%s\n", host.Name)
+	}
+	return host.Name, nil
+}
+
+func (a *App) useDashboard() bool {
+	return a.dashboard != nil || (a.prompter == nil && a.tuiAvailable())
+}
+
+func (a *App) runDashboard(
+	ctx context.Context,
+	options tui.DashboardOptions,
+	tasks []tui.Task,
+	executor tui.DashboardExecutor,
+) (tui.DashboardResult, error) {
+	if a.dashboard != nil {
+		return a.dashboard(ctx, options, tasks, executor)
+	}
+	return tui.RunDashboard(ctx, options, tasks, executor)
+}
+
+func (a *App) useInitWizard() bool {
+	return a.initWizard != nil || (a.prompter == nil && a.tuiAvailable())
+}
+
+func (a *App) runInitWizard(
+	ctx context.Context,
+	options tui.InitOptions,
+	executor tui.InitExecutor,
+) (tui.InitResult, error) {
+	if a.initWizard != nil {
+		return a.initWizard(ctx, options, executor)
+	}
+	return tui.RunInitWizard(ctx, options, executor)
 }
 
 func (a *App) isDotkitRepo(root string) (bool, error) {
