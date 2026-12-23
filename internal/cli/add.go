@@ -15,7 +15,6 @@ import (
 
 type addOptions struct {
 	name        string
-	mode        string
 	permissions string
 	target      string
 	root        string
@@ -24,9 +23,6 @@ type addOptions struct {
 }
 
 func (a *App) commandAdd(options addOptions, source string) error {
-	if options.mode != "symlink" && options.mode != "copy" && options.mode != "template" {
-		return fmt.Errorf("invalid mode %q; use symlink, copy, or template", options.mode)
-	}
 	if options.permissions != "" {
 		if err := config.ValidatePermissions(options.permissions); err != nil {
 			return err
@@ -58,6 +54,12 @@ func (a *App) commandAdd(options addOptions, source string) error {
 	targetPath := options.target
 	if targetPath == "" {
 		targetPath = sourcePath
+		if !sourceInfo.IsDir() && config.IsTemplateFile(sourcePath) {
+			targetPath = filepath.Join(
+				filepath.Dir(sourcePath),
+				config.DeployedRelativePath(filepath.Base(sourcePath)),
+			)
+		}
 	} else {
 		targetPath, err = a.absolute(targetPath)
 		if err != nil {
@@ -107,7 +109,6 @@ func (a *App) commandAdd(options addOptions, source string) error {
 	rule := config.ConfigRule{
 		Source:      filepath.ToSlash(sourceRelative),
 		Permissions: options.permissions,
-		Mode:        options.mode,
 		Targets: map[string]string{
 			platform: targetForDeclaration(cfg, targetPath),
 		},
@@ -124,7 +125,10 @@ func (a *App) commandAdd(options addOptions, source string) error {
 		return err
 	}
 	fmt.Fprintf(a.Stdout, "Registered app %s: %s\n", appName, appFile)
-	fmt.Fprintf(a.Stdout, "  source: %s\n  target: %s\n  mode: %s\n", repoSource, targetPath, options.mode)
+	fmt.Fprintf(a.Stdout, "  source: %s\n  target: %s\n", repoSource, targetPath)
+	if !sourceInfo.IsDir() && config.IsTemplateFile(repoSource) {
+		fmt.Fprintln(a.Stdout, "  template: .tmpl suffix")
+	}
 	if options.permissions != "" {
 		fmt.Fprintf(a.Stdout, "  permissions: %s\n", options.permissions)
 	}
@@ -142,20 +146,19 @@ func (a *App) commandAdd(options addOptions, source string) error {
 	}, func(store *state.Store, crypt *crypto.Manager) error {
 		engine := a.newDeployEngine(cfg, store, crypt, a.Stdout, a.Stderr)
 		owner := fmt.Sprintf("add:%s:%s", appName, targetPath)
-		mode := options.mode
-		if mode == "" {
-			mode = cfg.DefaultMode()
-		}
+		ruleID := planner.RuleID(appName, 0, repoSource, targetPath)
+		template := !sourceInfo.IsDir() && config.IsTemplateFile(repoSource)
+		description := fmt.Sprintf("Deploy %s -> %s", repoSource, targetPath)
 		operation := planner.Operation{
-			ID:          planner.StableID(planner.Deploy, planner.RuleID(appName, 0, repoSource, targetPath, mode)),
+			ID:          planner.StableID(planner.Deploy, ruleID),
 			Kind:        planner.Deploy,
-			Description: fmt.Sprintf("Deploy %s -> %s (%s)", repoSource, targetPath, mode),
+			Description: description,
 			Host:        owner,
 			App:         appName,
 			Source:      rule.Source,
 			Target:      targetPath,
-			Rule:        planner.RuleID(appName, 0, repoSource, targetPath, mode),
-			Mode:        mode,
+			Rule:        ruleID,
+			Template:    template,
 			Permissions: options.permissions,
 		}
 		return engine.DeployRule(ctx, operation)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"dotkit/internal/config"
@@ -55,7 +56,17 @@ func (a *App) commandApply(options applyFlags) error {
 	if a.useDashboard() {
 		return a.commandApplyDashboard(ctx, cfg, store, selection, checkpoint, options)
 	}
-	plan, err := a.buildApplyPlan(ctx, cfg, store, selection, options.skipPackages, options.skipConfig)
+	inspections := newApplyInspections()
+	plan, err := a.buildApplyPlanWithInspections(
+		ctx,
+		cfg,
+		store,
+		selection,
+		options.skipPackages,
+		options.skipConfig,
+		inspections,
+		a.previewCryptoManager(cfg, store),
+	)
 	if err != nil {
 		return err
 	}
@@ -85,11 +96,44 @@ func (a *App) commandApply(options applyFlags) error {
 			return nil
 		}
 	}
+	var sessionEnv crypto.SessionEnv
+	if _, requiresEncryption, err := firstEncryptionOperation(cfg, plan.Operations); err != nil {
+		return err
+	} else if requiresEncryption {
+		sessionEnv, _, err = a.acquireEncryptionSession(ctx, cfg, nil, -1)
+		if err != nil {
+			return err
+		}
+		planningCrypto := a.newCryptoManagerWithEnv(cfg, store, nil, nil, sessionEnv)
+		planningCrypto.State = nil
+		finalPlan, err := a.buildApplyPlanWithInspections(
+			ctx,
+			cfg,
+			store,
+			selection,
+			options.skipPackages,
+			options.skipConfig,
+			inspections,
+			planningCrypto,
+		)
+		if err != nil {
+			return err
+		}
+		if len(finalPlan.Operations) == 0 && checkpoint == nil {
+			(&planner.Plan{}).Print(a.Stdout)
+			return nil
+		}
+		if len(finalPlan.Operations) != len(plan.Operations) {
+			finalPlan.Print(a.Stdout)
+		}
+		plan = finalPlan
+	}
 	return a.runLockedState(ctx, cfg, lockedStateOptions{
 		recoverConfig: !options.skipConfig,
 		save:          true,
 		stdout:        a.Stdout,
 		stderr:        a.Stderr,
+		sessionEnv:    sessionEnv,
 	}, func(store *state.Store, crypt *crypto.Manager) error {
 		engine := a.newDeployEngine(cfg, store, crypt, a.Stdout, a.Stderr)
 		for _, operation := range plan.Operations {
@@ -137,6 +181,7 @@ func (a *App) commandApplyDashboard(
 		return a.executeApplyDashboardTasks(
 			execCtx,
 			cfg,
+			store,
 			selection,
 			checkpoint,
 			options,
@@ -151,6 +196,7 @@ func (a *App) commandApplyDashboard(
 func (a *App) executeApplyDashboardTasks(
 	ctx context.Context,
 	cfg *config.Config,
+	store *state.Store,
 	selection *hostSelection,
 	checkpoint *state.Checkpoint,
 	options applyFlags,
@@ -158,7 +204,49 @@ func (a *App) executeApplyDashboardTasks(
 	inspections *applyInspections,
 	api tui.DashboardExecAPI,
 ) error {
-	return a.runLockedState(ctx, cfg, lockedStateOptions{save: true}, func(
+	preliminary, err := a.buildApplyPlanWithInspections(
+		ctx,
+		cfg,
+		store,
+		selection,
+		options.skipPackages,
+		options.skipConfig,
+		inspections,
+		a.previewCryptoManager(cfg, store),
+	)
+	if err != nil {
+		return err
+	}
+	authItem := -1
+	var sessionEnv crypto.SessionEnv
+	if !options.skipConfig {
+		if operationIndex, ok, err := firstEncryptionOperation(cfg, preliminary.Operations); err != nil {
+			return err
+		} else if ok {
+			authItem = inventory.operationItem(preliminary.Operations[operationIndex])
+			runInteractive := func(runCtx context.Context, item int, command *exec.Cmd) error {
+				if item >= 0 {
+					api.SetState(item, tui.ItemRunning)
+				}
+				return api.RunInteractive(runCtx, item, command)
+			}
+			var ran bool
+			sessionEnv, ran, err = a.acquireEncryptionSession(ctx, cfg, runInteractive, authItem)
+			if err != nil {
+				if ran && authItem >= 0 {
+					api.SetState(authItem, tui.ItemFailed)
+				}
+				return err
+			}
+			if ran {
+				api.Log(authItem, "Encryption session authorized")
+			}
+		}
+	}
+	return a.runLockedState(ctx, cfg, lockedStateOptions{
+		save:       true,
+		sessionEnv: sessionEnv,
+	}, func(
 		store *state.Store,
 		crypt *crypto.Manager,
 	) error {
@@ -183,10 +271,12 @@ func (a *App) executeApplyDashboardTasks(
 			options.skipPackages,
 			options.skipConfig,
 			inspections,
+			crypt,
 		)
 		if err != nil {
 			return err
 		}
+		a.refreshPendingCryptoItems(inventory, inspections, api)
 		return executeDashboardOperations(
 			ctx,
 			inventory,
@@ -198,7 +288,13 @@ func (a *App) executeApplyDashboardTasks(
 				writer io.Writer,
 				interactiveHook interactiveHookFunc,
 			) error {
-				operationCrypto := a.newCryptoManager(cfg, store, writer, writer)
+				operationCrypto := a.newCryptoManagerWithEnv(
+					cfg,
+					store,
+					writer,
+					writer,
+					sessionEnv,
+				)
 				engine := a.newDeployEngine(cfg, store, operationCrypto, writer, writer)
 				_, err := a.executeOperationWithIO(
 					operationCtx,
@@ -231,6 +327,7 @@ func (a *App) buildApplyPlan(
 		skipPackages,
 		skipConfig,
 		nil,
+		nil,
 	)
 }
 
@@ -241,6 +338,7 @@ func (a *App) buildApplyPlanWithInspections(
 	selection *hostSelection,
 	skipPackages, skipConfig bool,
 	inspections *applyInspections,
+	crypt *crypto.Manager,
 ) (*planner.Plan, error) {
 	plan := &planner.Plan{Hosts: []string{selection.Label}}
 	platform := a.platform()
@@ -297,6 +395,7 @@ func (a *App) buildApplyPlanWithInspections(
 		}
 		if !skipConfig {
 			deployOps, err := a.deployOperations(
+				ctx,
 				cfg,
 				store,
 				app,
@@ -304,6 +403,7 @@ func (a *App) buildApplyPlanWithInspections(
 				selection.Owner,
 				registeredFiles,
 				inspections,
+				crypt,
 			)
 			if err != nil {
 				return nil, err
@@ -318,12 +418,14 @@ func (a *App) buildApplyPlanWithInspections(
 }
 
 func (a *App) deployOperations(
+	ctx context.Context,
 	cfg *config.Config,
 	store *state.Store,
 	app *config.Application,
 	platform, owner string,
 	registeredFiles map[string]config.EncryptionFile,
 	inspections *applyInspections,
+	crypt *crypto.Manager,
 ) ([]planner.Operation, error) {
 	var operations []planner.Operation
 	for index, rule := range app.Config {
@@ -334,11 +436,21 @@ func (a *App) deployOperations(
 		operation := deployOperation(cfg, app, index, rule, target, owner, registeredFiles)
 		satisfied, inspected := inspections.configSatisfied(operation.Rule)
 		if !inspected {
-			var err error
-			satisfied, err = deploy.IsSatisfied(cfg, store, operation, a.hostFacts())
+			result, err := deploy.InspectSatisfaction(
+				ctx,
+				cfg,
+				store,
+				operation,
+				a.hostFacts(),
+				crypt,
+			)
 			if err != nil {
 				return nil, err
 			}
+			if !result.NeedsDecryption {
+				inspections.recordConfig(operation.Rule, result.Satisfied, nil)
+			}
+			satisfied = result.Satisfied
 		}
 		if satisfied {
 			continue
@@ -358,21 +470,19 @@ func deployOperation(
 ) planner.Operation {
 	target = filepath.Clean(cfg.ResolveTargetPath(target))
 	source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
-	mode := rule.Mode
-	if mode == "" {
-		mode = cfg.DefaultMode()
-	}
-	ruleID := planner.RuleID(app.Name, index, source, target, mode)
+	ruleID := planner.RuleID(app.Name, index, source, target)
+	description := fmt.Sprintf("Deploy %s -> %s", source, target)
+	template := config.IsTemplateFile(source)
 	return planner.Operation{
 		ID:             planner.StableID(planner.Deploy, ruleID),
 		Kind:           planner.Deploy,
-		Description:    fmt.Sprintf("Deploy %s -> %s (%s)", source, target, mode),
+		Description:    description,
 		Host:           owner,
 		App:            app.Name,
 		Source:         rule.Source,
 		Target:         target,
 		Rule:           ruleID,
-		Mode:           mode,
+		Template:       template,
 		EncryptedFiles: encryptedSourceSet(registeredFiles),
 		Excludes:       append([]string(nil), rule.Exclude...),
 		Permissions:    rule.Permissions,

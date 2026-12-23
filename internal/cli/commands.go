@@ -272,7 +272,6 @@ func (a *App) newAddCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&options.name, "name", "", "app name (inferred from SOURCE by default)")
-	command.Flags().StringVar(&options.mode, "mode", "symlink", "deployment mode: symlink, copy, or template")
 	command.Flags().StringVar(&options.permissions, "permissions", "", "octal permissions, for example 0755")
 	command.Flags().StringVar(&options.target, "target", "", "override the deployment target path")
 	command.Flags().StringVar(&options.root, "root", "", "dotfile repository root")

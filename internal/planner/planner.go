@@ -32,7 +32,7 @@ type Operation struct {
 	Source         string
 	Target         string
 	Rule           string
-	Mode           string
+	Template       bool
 	EncryptedFiles map[string]bool
 	Excludes       []string
 	Permissions    string
@@ -65,8 +65,8 @@ func StableID(kind Kind, key string) string {
 	return string(kind) + "-" + hex.EncodeToString(sum[:6])
 }
 
-func RuleID(app string, index int, source, target, mode string) string {
-	return fmt.Sprintf("%s:%d:%s:%s:%s", app, index, source, target, mode)
+func RuleID(app string, index int, source, target string) string {
+	return fmt.Sprintf("%s:%d:%s:%s", app, index, source, target)
 }
 
 func (p *Plan) SortStable() {

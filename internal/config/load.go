@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -52,14 +53,19 @@ func applyConfigDefaults(cfg *Config) {
 		cfg.Project.StateDir = ".dotkit/.state"
 	}
 	cfg.Project.StateDir = resolvePath(cfg.Root, cfg.Project.StateDir, cfg.Root)
-	if cfg.Config.DefaultMode == "" {
-		cfg.Config.DefaultMode = "symlink"
-	}
 	if cfg.PackageManagers.Strategy == "" {
 		cfg.PackageManagers.Strategy = "priority"
 	}
 	if cfg.Hooks.Defaults.Timeout.Duration == 0 {
 		cfg.Hooks.Defaults.Timeout.Duration = 60_000_000_000
+	}
+	if cfg.Encryption.Session != nil {
+		if strings.TrimSpace(cfg.Encryption.Session.Env) == "" {
+			cfg.Encryption.Session.Env = "BW_SESSION"
+		}
+		if cfg.Encryption.Session.Timeout.Duration <= 0 {
+			cfg.Encryption.Session.Timeout.Duration = 2 * time.Minute
+		}
 	}
 }
 
@@ -100,20 +106,6 @@ func LoadApplications(cfg *Config) ([]*Application, error) {
 			app.File = file
 			if err := ValidateApplication(app); err != nil {
 				return nil, fmt.Errorf("%s: %w", file, err)
-			}
-			for index, rule := range app.Config {
-				if rule.Encrypt {
-					mode := EffectiveRuleMode(cfg, rule)
-					if mode != "copy" && mode != "template" {
-						return nil, fmt.Errorf(
-							"%s: application %q config rule %d enables encryption with unsupported mode %q; use copy or template",
-							file,
-							app.Name,
-							index+1,
-							mode,
-						)
-					}
-				}
 			}
 			if previous, exists := seen[app.Name]; exists {
 				return nil, fmt.Errorf("duplicate application %q in %s and %s", app.Name, previous, file)
@@ -162,22 +154,12 @@ func ValidateApplication(app *Application) error {
 				)
 			}
 		}
-		if rule.Encrypt && rule.Mode == "symlink" {
+		if _, exists := rule.Targets["mode"]; exists {
 			return fmt.Errorf(
-				"application %q config rule %d enables encryption with unsupported mode %q; use copy or template",
+				"application %q config rule %d uses legacy targets.mode; remove it and rename template sources to end in .tmpl",
 				app.Name,
 				index+1,
-				rule.Mode,
 			)
-		}
-		for _, mode := range []string{rule.Mode, "copy", "symlink", "template"} {
-			if mode == "" {
-				continue
-			}
-			if mode != "copy" && mode != "symlink" && mode != "template" {
-				return fmt.Errorf("application %q config rule %d has invalid mode %q", app.Name, index+1, rule.Mode)
-			}
-			break
 		}
 	}
 	return nil

@@ -1,0 +1,40 @@
+- name: nvim
+  metadata:
+    category: editor
+    groups: [development]
+    tags: [editor, neovim]
+    description: Neovim, a hyperextensible Vim-based text editor
+  packages:
+    - brew: neovim
+    - pacman: neovim
+    - winget: Neovim.Neovim
+    - scoop: neovim
+  config:
+    - source: .configs/nvim
+      targets:
+        darwin: ~/.config/nvim
+        linux: ~/.config/nvim
+        windows: "${LOCALAPPDATA}/nvim"
+      exclude:
+        - init.lua
+        - lua/dotkit/autocmds.lua
+    - source: .configs/nvim/init.lua
+      encrypt: true
+      targets:
+        darwin: ~/.config/nvim/init.lua
+        linux: ~/.config/nvim/init.lua
+        windows: ${LOCALAPPDATA}/nvim/init.lua
+    - source: .configs/nvim/lua/dotkit/autocmds.lua
+      encrypt: true
+      targets:
+        darwin: ~/.config/nvim/lua/dotkit/autocmds.lua
+        linux: ~/.config/nvim/lua/dotkit/autocmds.lua
+        windows: ${LOCALAPPDATA}/nvim/lua/dotkit/autocmds.lua
+  hooks:
+    pre_install:
+      - run: "echo 123"
+        interactive: true
+        timeout: 30s
+        # working_dir: ~/.config
+        env:
+          EXAMPLE: value

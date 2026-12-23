@@ -11,6 +11,7 @@ import (
 
 	"dotkit/internal/config"
 	"dotkit/internal/crypto"
+	"dotkit/internal/fsutil"
 	"dotkit/internal/planner"
 	"dotkit/internal/state"
 )
@@ -22,7 +23,7 @@ func TestDeployCopyPreservesAndOverridesPermissions(t *testing.T) {
 
 	targetPreserved := filepath.Join(fixture.root, "target-preserved")
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/config", targetPreserved, "copy", false, "",
+		"app", ".configs/app/config", targetPreserved, false, "",
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func TestDeployCopyPreservesAndOverridesPermissions(t *testing.T) {
 
 	targetOverride := filepath.Join(fixture.root, "target-override")
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/config", targetOverride, "copy", false, "0755",
+		"app", ".configs/app/config", targetOverride, false, "0755",
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ env={{env "DOTKIT_DEPLOY_TEST"}}
 `, 0o700)
 	t.Setenv("DOTKIT_DEPLOY_TEST", "explicit")
 	target := filepath.Join(fixture.root, "rendered")
-	operation := fixture.operation("app", ".configs/app/config.tmpl", target, "template", false, "0640")
+	operation := fixture.operation("app", ".configs/app/config.tmpl", target, false, "0640")
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)
 	}
@@ -65,27 +66,69 @@ env={{env "DOTKIT_DEPLOY_TEST"}}
 	assertMode(t, target, 0o640)
 }
 
-func TestDeploySymlinkPointsToSource(t *testing.T) {
+func TestDeployKeepsTemplateSyntaxInRegularFiles(t *testing.T) {
+	fixture := newFixture(t)
+	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "config")
+	writeFile(t, source, "literal={{ .Host.os }}\n", 0o644)
+	target := filepath.Join(fixture.root, "config")
+	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
+		"app", ".configs/app/config", target, false, "",
+	)); err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, target, "literal={{ .Host.os }}\n")
+	assertContent(t, source, "literal={{ .Host.os }}\n")
+}
+
+func TestDeployReplacesExistingSymlinkWithRegularFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation may require elevated privileges on Windows")
 	}
 	fixture := newFixture(t)
 	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "config")
-	writeFile(t, source, "linked", 0o751)
+	writeFile(t, source, "managed", 0o751)
+	pointedTo := filepath.Join(fixture.root, "pointed-to")
+	writeFile(t, pointedTo, "keep", 0o600)
 	target := filepath.Join(fixture.root, "linked-target")
-	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/config", target, "symlink", false, "0644",
-	)); err != nil {
+	if err := os.Symlink(pointedTo, target); err != nil {
 		t.Fatal(err)
 	}
-	link, err := os.Readlink(target)
+	digest, err := fsutil.Digest(target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if link != source {
-		t.Fatalf("symlink = %q, want %q", link, source)
+	fixture.store.Data.Files[target] = &state.FileRecord{
+		Source: source,
+		App:    "app",
+		Rule:   planner.RuleID("app", 0, source, target),
+		Digest: digest,
+		Owners: []string{"host:test"},
 	}
-	assertMode(t, target, 0o751)
+	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
+		"app", ".configs/app/config", target, false, "0644",
+	)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("target mode = %s, want regular file", info.Mode())
+	}
+	assertContent(t, target, "managed")
+	assertContent(t, pointedTo, "keep")
+	record := fixture.store.Data.Files[target]
+	if record == nil || record.Backup == "" {
+		t.Fatal("existing symlink was not backed up")
+	}
+	backupInfo, err := os.Lstat(record.Backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backupInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("backup is not the original symlink")
+	}
 }
 
 func TestDeployEncryptedCopyAndTemplateLeaveRepositoryCiphertextUntouched(t *testing.T) {
@@ -98,7 +141,7 @@ func TestDeployEncryptedCopyAndTemplateLeaveRepositoryCiphertextUntouched(t *tes
 
 	copyTarget := filepath.Join(fixture.root, "secret-copy")
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/secret", copyTarget, "copy", true, "",
+		"app", ".configs/app/secret", copyTarget, true, "",
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +152,7 @@ func TestDeployEncryptedCopyAndTemplateLeaveRepositoryCiphertextUntouched(t *tes
 	writeFile(t, templateSource, "CIPHER:\ntag={{.Host.os}}\n", 0o640)
 	templateTarget := filepath.Join(fixture.root, "secret-template")
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/secret.tmpl", templateTarget, "template", true, "",
+		"app", ".configs/app/secret.tmpl", templateTarget, true, "",
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -118,12 +161,6 @@ func TestDeployEncryptedCopyAndTemplateLeaveRepositoryCiphertextUntouched(t *tes
 	assertContent(t, source, "CIPHER:\nsecret")
 	assertContent(t, templateSource, "CIPHER:\ntag={{.Host.os}}\n")
 
-	err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/secret", filepath.Join(fixture.root, "secret-link"), "symlink", true, "",
-	))
-	if err == nil || !strings.Contains(err.Error(), "copy or template") {
-		t.Fatalf("encrypted symlink error = %v", err)
-	}
 }
 
 func TestDeployDirectoryProcessesEveryFileWithoutNameConventions(t *testing.T) {
@@ -137,7 +174,7 @@ func TestDeployDirectoryProcessesEveryFileWithoutNameConventions(t *testing.T) {
 	writeFile(t, filepath.Join(sourceRoot, "bin", "tool"), "CIPHER:\ntool", 0o750)
 	targetRoot := filepath.Join(fixture.root, "target-tree")
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app", targetRoot, "copy", true, "",
+		"app", ".configs/app", targetRoot, true, "",
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +193,7 @@ func TestDeployDirectoryHonorsExcludes(t *testing.T) {
 	writeFile(t, filepath.Join(sourceRoot, "secret"), "secret", 0o600)
 	writeFile(t, filepath.Join(sourceRoot, "private", "nested"), "private", 0o600)
 	targetRoot := filepath.Join(fixture.root, "themes")
-	operation := fixture.operation("app", ".configs/app/themes", targetRoot, "copy", false, "")
+	operation := fixture.operation("app", ".configs/app/themes", targetRoot, false, "")
 	operation.Excludes = []string{"secret", "private"}
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)
@@ -169,13 +206,49 @@ func TestDeployDirectoryHonorsExcludes(t *testing.T) {
 	}
 }
 
+func TestDeployDirectoryRendersTemplatesAndStripsSuffix(t *testing.T) {
+	fixture := newFixture(t)
+	sourceRoot := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "themes")
+	writeFile(t, filepath.Join(sourceRoot, "colors.tmpl"), "os={{ .Host.os }}", 0o640)
+	writeFile(t, filepath.Join(sourceRoot, "colors.regular"), "literal={{ .Host.os }}", 0o644)
+	writeFile(t, filepath.Join(sourceRoot, "wrapped.tmpl", "value"), "plain", 0o644)
+	targetRoot := filepath.Join(fixture.root, "themes")
+	operation := fixture.operation("app", ".configs/app/themes", targetRoot, false, "")
+	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
+		t.Fatal(err)
+	}
+	assertContent(t, filepath.Join(targetRoot, "colors"), "os=linux")
+	assertContent(t, filepath.Join(targetRoot, "colors.regular"), "literal={{ .Host.os }}")
+	assertContent(t, filepath.Join(targetRoot, "wrapped.tmpl", "value"), "plain")
+	if _, err := os.Lstat(filepath.Join(targetRoot, "colors.tmpl")); !os.IsNotExist(err) {
+		t.Fatalf("template suffix was not removed: %v", err)
+	}
+}
+
+func TestDeployDirectoryRejectsTemplateOutputCollision(t *testing.T) {
+	fixture := newFixture(t)
+	sourceRoot := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "themes")
+	writeFile(t, filepath.Join(sourceRoot, "colors"), "regular", 0o644)
+	writeFile(t, filepath.Join(sourceRoot, "colors.tmpl"), "{{ .Host.os }}", 0o644)
+	targetRoot := filepath.Join(fixture.root, "themes")
+	err := fixture.engine.DeployRule(context.Background(), fixture.operation(
+		"app", ".configs/app/themes", targetRoot, false, "",
+	))
+	if err == nil || !strings.Contains(err.Error(), "both deploy to colors") {
+		t.Fatalf("collision error = %v", err)
+	}
+	if _, statErr := os.Lstat(targetRoot); !os.IsNotExist(statErr) {
+		t.Fatalf("target was modified before collision validation: %v", statErr)
+	}
+}
+
 func TestDeployBacksUpExistingAndUserModifiedTargets(t *testing.T) {
 	fixture := newFixture(t)
 	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "config")
 	writeFile(t, source, "managed-one", 0o644)
 	target := filepath.Join(fixture.root, "target")
 	writeFile(t, target, "original", 0o600)
-	operation := fixture.operation("app", ".configs/app/config", target, "copy", false, "")
+	operation := fixture.operation("app", ".configs/app/config", target, false, "")
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +278,7 @@ func TestDeployReportsBackupPath(t *testing.T) {
 	writeFile(t, target, "original", 0o644)
 
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/config", target, "copy", false, "",
+		"app", ".configs/app/config", target, false, "",
 	)); err != nil {
 		t.Fatal(err)
 	}
@@ -227,12 +300,12 @@ func TestDeployRefusesDifferentSourceForOwnedTarget(t *testing.T) {
 	writeFile(t, filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "two"), "two", 0o644)
 	target := filepath.Join(fixture.root, "shared")
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/one", target, "copy", false, "",
+		"app", ".configs/app/one", target, false, "",
 	)); err != nil {
 		t.Fatal(err)
 	}
 	if err := fixture.engine.DeployRule(context.Background(), fixture.operation(
-		"app", ".configs/app/two", target, "copy", false, "",
+		"app", ".configs/app/two", target, false, "",
 	)); err == nil || !strings.Contains(err.Error(), "already owned") {
 		t.Fatalf("second deploy error = %v, want shared target refusal", err)
 	}
@@ -268,7 +341,6 @@ func newFixture(t *testing.T) *fixture {
 			StateDir:        stateDir,
 		},
 		Config: config.DeploySettings{
-			DefaultMode:    "copy",
 			BackupExisting: true,
 			Overwrite:      true,
 			BackupSuffix:   ".dotkit.bak",
@@ -280,6 +352,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	script := writeEncryptionScript(t)
+	cfg.Encryption.Run = config.RunTemplate{script, "{action}", "{file}"}
 	crypt := &crypto.Manager{
 		Settings: config.EncryptionSettings{
 			MagicHeader: "CIPHER:",
@@ -297,13 +370,13 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) operation(
-	app, source, target, mode string,
+	app, source, target string,
 	encrypt bool,
 	permissions string,
 ) planner.Operation {
 	sourceAbs := json(source)
 	resolvedSource := filepath.Join(f.cfg.DotfileDir(), filepath.FromSlash(sourceAbs))
-	ruleID := planner.RuleID(app, 0, resolvedSource, target, mode)
+	ruleID := planner.RuleID(app, 0, resolvedSource, target)
 	encryptedFiles := map[string]bool{}
 	if encrypt {
 		if info, err := os.Stat(resolvedSource); err == nil && info.IsDir() {
@@ -325,7 +398,7 @@ func (f *fixture) operation(
 		Source:         sourceAbs,
 		Target:         target,
 		Rule:           ruleID,
-		Mode:           mode,
+		Template:       config.IsTemplateFile(resolvedSource),
 		EncryptedFiles: encryptedFiles,
 		Permissions:    permissions,
 	}

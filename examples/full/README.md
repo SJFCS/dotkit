@@ -6,7 +6,7 @@
 - `.dotkit/applications/`：应用元数据、依赖、软件包、配置规则和四类 Hook
 - `.dotkit/hosts/`：主机匹配条件、应用选择器、显式 include/exclude
 
-配置规则覆盖 `symlink`、`copy`、`template` 三种模式，以及权限、排除项、平台目标和加密开关。
+配置规则覆盖普通文件、`.tmpl` 模板，以及权限、排除项、平台目标和加密开关。所有内容都部署为普通文件。
 
 ## 结构
 

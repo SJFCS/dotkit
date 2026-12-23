@@ -21,6 +21,7 @@ type Manager struct {
 	Root     string
 	Stdout   io.Writer
 	Stderr   io.Writer
+	Env      SessionEnv
 }
 
 func IsEncrypted(path, header string) (bool, error) {
@@ -289,6 +290,9 @@ func (m *Manager) run(ctx context.Context, action, file string) error {
 	command := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	if m.Root != "" {
 		command.Dir = m.Root
+	}
+	if len(m.Env) > 0 {
+		command.Env = m.Env.Overlay(os.Environ())
 	}
 	command.Stdout = m.Stdout
 	command.Stderr = m.Stderr

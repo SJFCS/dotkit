@@ -51,11 +51,18 @@ type PackageManagers struct {
 }
 
 type DeploySettings struct {
-	DefaultMode     string `yaml:"default_mod"`
 	BackupExisting  bool   `yaml:"backup_existing"`
 	Overwrite       bool   `yaml:"overwrite"`
 	BackupSuffix    string `yaml:"backup_suffix"`
 	ContinueOnError bool   `yaml:"continue_on_error"`
+}
+
+func (s *DeploySettings) UnmarshalYAML(node *yaml.Node) error {
+	if mappingValue(node, "default_mod") != nil {
+		return fmt.Errorf("default_mod is no longer supported; remove it")
+	}
+	type plain DeploySettings
+	return node.Decode((*plain)(s))
 }
 
 type HookDefaults struct {
@@ -84,14 +91,14 @@ func (r *RunTemplate) UnmarshalYAML(node *yaml.Node) error {
 		values := make([]string, 0, len(node.Content))
 		for _, item := range node.Content {
 			if item.Kind != yaml.ScalarNode {
-				return fmt.Errorf("encryption.run entries must be strings")
+				return fmt.Errorf("command entries must be strings")
 			}
 			values = append(values, item.Value)
 		}
 		*r = values
 		return nil
 	default:
-		return fmt.Errorf("encryption.run must be a string or list")
+		return fmt.Errorf("command must be a string or list")
 	}
 }
 
@@ -111,10 +118,17 @@ func (r RunTemplate) Expand(action, file string) ([]string, error) {
 	return argv, nil
 }
 
+type EncryptionSessionSettings struct {
+	Env     string      `yaml:"env"`
+	Command RunTemplate `yaml:"command"`
+	Timeout Duration    `yaml:"timeout"`
+}
+
 type EncryptionSettings struct {
-	MagicHeader string      `yaml:"magic_header"`
-	Run         RunTemplate `yaml:"run"`
-	Timeout     Duration    `yaml:"timeout"`
+	MagicHeader string                     `yaml:"magic_header"`
+	Run         RunTemplate                `yaml:"run"`
+	Timeout     Duration                   `yaml:"timeout"`
+	Session     *EncryptionSessionSettings `yaml:"session"`
 }
 
 func (e EncryptionSettings) Header() string {
@@ -122,6 +136,29 @@ func (e EncryptionSettings) Header() string {
 		return "age-encryption.org/v1"
 	}
 	return strings.TrimSpace(e.MagicHeader)
+}
+
+func (e EncryptionSettings) SessionEnvName() string {
+	if e.Session != nil {
+		if name := strings.TrimSpace(e.Session.Env); name != "" {
+			return name
+		}
+	}
+	return "BW_SESSION"
+}
+
+func (e EncryptionSettings) SessionCommand() []string {
+	if e.Session == nil {
+		return nil
+	}
+	return append([]string(nil), e.Session.Command...)
+}
+
+func (e EncryptionSettings) SessionTimeout() time.Duration {
+	if e.Session != nil && e.Session.Timeout.Duration > 0 {
+		return e.Session.Timeout.Duration
+	}
+	return 2 * time.Minute
 }
 
 type Config struct {
@@ -151,13 +188,6 @@ func (c *Config) HooksDir() string {
 
 func (c *Config) StateDir() string {
 	return c.Project.StateDir
-}
-
-func (c *Config) DefaultMode() string {
-	if c.Config.DefaultMode == "" {
-		return "symlink"
-	}
-	return c.Config.DefaultMode
 }
 
 func (c *Config) ResolveTargetPath(value string) string {
@@ -275,8 +305,22 @@ type ConfigRule struct {
 	Encrypt     bool              `yaml:"encrypt"`
 	Exclude     []string          `yaml:"exclude"`
 	Permissions string            `yaml:"permissions"`
-	Mode        string            `yaml:"mode"`
 	Targets     map[string]string `yaml:"targets"`
+}
+
+func (r *ConfigRule) UnmarshalYAML(node *yaml.Node) error {
+	if mode := mappingValue(node, "mode"); mode != nil {
+		switch mode.Value {
+		case "symlink":
+			return fmt.Errorf("symlink deployment is no longer supported; remove mode and deploy as a regular file")
+		case "template":
+			return fmt.Errorf("rename the template source to end in .tmpl and remove mode")
+		default:
+			return fmt.Errorf("remove mode; regular files deploy without a content-processing field")
+		}
+	}
+	type plain ConfigRule
+	return node.Decode((*plain)(r))
 }
 
 type ConfigRules []ConfigRule
@@ -293,9 +337,6 @@ func (r *ConfigRules) UnmarshalYAML(node *yaml.Node) error {
 		if err := node.Decode(&rules); err != nil {
 			return err
 		}
-		for i := range rules {
-			rules[i] = normalizeRule(rules[i])
-		}
 		*r = rules
 		return nil
 	case yaml.MappingNode:
@@ -303,23 +344,25 @@ func (r *ConfigRules) UnmarshalYAML(node *yaml.Node) error {
 		if err := node.Decode(&rule); err != nil {
 			return err
 		}
-		*r = []ConfigRule{normalizeRule(rule)}
+		*r = []ConfigRule{rule}
 		return nil
 	}
 	return fmt.Errorf("config must be a list of rules")
 }
 
-func normalizeRule(rule ConfigRule) ConfigRule {
-	if rule.Targets == nil {
-		return rule
+const templateSuffix = ".tmpl"
+
+func IsTemplateFile(path string) bool {
+	name := filepath.Base(path)
+	return len(name) > len(templateSuffix) && strings.HasSuffix(name, templateSuffix)
+}
+
+func DeployedRelativePath(path string) string {
+	if !IsTemplateFile(path) {
+		return path
 	}
-	if mode, ok := rule.Targets["mode"]; ok {
-		if rule.Mode == "" {
-			rule.Mode = mode
-		}
-		delete(rule.Targets, "mode")
-	}
-	return rule
+	dir, name := filepath.Split(path)
+	return filepath.Join(dir, strings.TrimSuffix(name, templateSuffix))
 }
 
 type Hook struct {

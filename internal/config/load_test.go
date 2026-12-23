@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadHostSupportsUnquotedNegatedPatterns(t *testing.T) {
@@ -68,14 +69,12 @@ package_managers:
   config:
     - source: .configs/vscode
       permissions: "0755"
-      mode: symlink
       exclude:
         - User/settings.json
       targets:
         linux: ~/.config/Code/User
     - source: .configs/vscode/User/settings.json
       encrypt: true
-      mode: copy
       targets:
         linux: ~/.config/Code/User/settings.json
 `
@@ -108,7 +107,7 @@ package_managers:
 		t.Fatalf("brew args = %#v", app.Packages[1].Args)
 	}
 	rule := app.Config[0]
-	if rule.Source != ".configs/vscode" || rule.Mode != "symlink" {
+	if rule.Source != ".configs/vscode" {
 		t.Fatalf("unexpected rule: %#v", rule)
 	}
 	if len(rule.Exclude) != 1 || rule.Exclude[0] != "User/settings.json" {
@@ -151,6 +150,90 @@ func TestConfigResolvesPathsRelativeToRepositoryRoot(t *testing.T) {
 	}
 }
 
+func TestLoadEncryptionSessionSettings(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".dotkit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `encryption:
+  session:
+    env: CUSTOM_SESSION
+    command: [bw, unlock, --raw]
+    timeout: 90s
+`
+	if err := os.WriteFile(filepath.Join(root, ".dotkit", "config.yaml"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Encryption.Session == nil {
+		t.Fatal("session settings were not loaded")
+	}
+	if cfg.Encryption.SessionEnvName() != "CUSTOM_SESSION" {
+		t.Fatalf("session env = %q", cfg.Encryption.SessionEnvName())
+	}
+	if got := strings.Join(cfg.Encryption.SessionCommand(), " "); got != "bw unlock --raw" {
+		t.Fatalf("session command = %q", got)
+	}
+	if cfg.Encryption.SessionTimeout() != 90*time.Second {
+		t.Fatalf("session timeout = %s", cfg.Encryption.SessionTimeout())
+	}
+}
+
+func TestLoadEncryptionSessionDefaults(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".dotkit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `encryption:
+  session: {}
+`
+	if err := os.WriteFile(filepath.Join(root, ".dotkit", "config.yaml"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Encryption.SessionEnvName() != "BW_SESSION" {
+		t.Fatalf("session env = %q, want BW_SESSION", cfg.Encryption.SessionEnvName())
+	}
+	if cfg.Encryption.SessionTimeout() != 2*time.Minute {
+		t.Fatalf("session timeout = %s, want 2m", cfg.Encryption.SessionTimeout())
+	}
+	if len(cfg.Encryption.SessionCommand()) != 0 {
+		t.Fatalf("session command = %#v, want empty", cfg.Encryption.SessionCommand())
+	}
+}
+
+func TestLoadEncryptionWithoutSessionUsesEnvironmentFallback(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".dotkit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `encryption:
+  magic_header: age-encryption.org/v1
+`
+	if err := os.WriteFile(filepath.Join(root, ".dotkit", "config.yaml"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Encryption.Session != nil {
+		t.Fatalf("session unexpectedly configured: %#v", cfg.Encryption.Session)
+	}
+	if cfg.Encryption.SessionEnvName() != "BW_SESSION" {
+		t.Fatalf("session env = %q, want BW_SESSION", cfg.Encryption.SessionEnvName())
+	}
+	if len(cfg.Encryption.SessionCommand()) != 0 {
+		t.Fatalf("session command = %#v, want none", cfg.Encryption.SessionCommand())
+	}
+}
+
 func TestLoadApplicationsRejectsLegacyEncryptionList(t *testing.T) {
 	root := t.TempDir()
 	writeEncryptionConfig(t, root, map[string]string{
@@ -173,55 +256,74 @@ func TestLoadApplicationsRejectsLegacyEncryptionList(t *testing.T) {
 	}
 }
 
-func TestLoadApplicationsRejectsEncryptedSymlinkRules(t *testing.T) {
-	for _, testCase := range []struct {
-		name string
-		rule string
-	}{
-		{
-			name: "explicit symlink",
-			rule: "      encrypt: true\n      mode: symlink\n",
-		},
-		{
-			name: "default symlink",
-			rule: "      encrypt: true\n",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			root := t.TempDir()
-			writeEncryptionConfig(t, root, map[string]string{
-				"app.yaml": `- name: app
+func TestLoadRejectsLegacyModeFields(t *testing.T) {
+	root := t.TempDir()
+	writeEncryptionConfig(t, root, map[string]string{
+		"app.yaml": `- name: app
   config:
     - source: .configs/app/secret
-` + testCase.rule + `      targets:
+      mode: copy
+      targets:
         linux: /tmp/app/secret
 `,
-			})
-			cfg, err := Load(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := LoadApplications(cfg); err == nil ||
-				!strings.Contains(err.Error(), "use copy or template") {
-				t.Fatalf("encrypted mode error = %v", err)
-			}
-		})
+	})
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadApplications(cfg); err == nil ||
+		!strings.Contains(err.Error(), "remove mode") {
+		t.Fatalf("legacy mode error = %v", err)
 	}
 }
 
-func TestLoadApplicationsAllowsEncryptedCopyAndTemplateRules(t *testing.T) {
+func TestLoadRejectsLegacyDefaultMode(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".dotkit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("config:\n  default_mod: copy\n")
+	if err := os.WriteFile(filepath.Join(root, ".dotkit", "config.yaml"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), "default_mod is no longer supported") {
+		t.Fatalf("legacy default_mod error = %v", err)
+	}
+}
+
+func TestTemplateSuffixAndDeploymentName(t *testing.T) {
+	for _, testCase := range []struct {
+		source     string
+		template   bool
+		deployedAs string
+	}{
+		{source: "config", template: false, deployedAs: "config"},
+		{source: "config.tmpl", template: true, deployedAs: "config"},
+		{source: "nested/config.tmpl", template: true, deployedAs: "nested/config"},
+		{source: "config.tpl", template: false, deployedAs: "config.tpl"},
+		{source: "config.TMPL", template: false, deployedAs: "config.TMPL"},
+		{source: ".tmpl", template: false, deployedAs: ".tmpl"},
+	} {
+		if got := IsTemplateFile(testCase.source); got != testCase.template {
+			t.Fatalf("IsTemplateFile(%q) = %t, want %t", testCase.source, got, testCase.template)
+		}
+		if got := DeployedRelativePath(testCase.source); got != testCase.deployedAs {
+			t.Fatalf("DeployedRelativePath(%q) = %q, want %q", testCase.source, got, testCase.deployedAs)
+		}
+	}
+}
+
+func TestLoadApplicationsAllowsEncryptedRegularAndTemplateFiles(t *testing.T) {
 	root := t.TempDir()
 	writeEncryptionConfig(t, root, map[string]string{
 		"app.yaml": `- name: app
   config:
     - source: .configs/app/copy
       encrypt: true
-      mode: copy
       targets:
         linux: /tmp/app/copy
-    - source: .configs/app/template
+    - source: .configs/app/template.tmpl
       encrypt: true
-      mode: template
       targets:
         linux: /tmp/app/template
 `,
@@ -309,7 +411,6 @@ func TestAddConfigRulePreservesPackagesNode(t *testing.T) {
 	rule := ConfigRule{
 		Source:      ".configs/tool/tool",
 		Permissions: "0755",
-		Mode:        "copy",
 		Targets:     map[string]string{"linux": "~/.config/tool"},
 	}
 	if err := AddConfigRule(file, "tool", rule, false); err != nil {

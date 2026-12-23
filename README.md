@@ -68,7 +68,7 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 | `dotkit init [--dir PATH] [--mode local\|git] [--url URL] [--branch BRANCH]`                      | 选择 local 或 git 模式初始化仓库           |
 | `dotkit apply [-f HOST.yaml] [--skip-packages\|--skip-config] [--dry-run] [--yes]` | 解析、展示并确认执行计划 |
 | `dotkit unapply [-f HOST.yaml] [--skip-packages\|--skip-config] [--force] [--dry-run] [--yes]` | 撤销 apply：恢复 dotfile，并默认卸载所选应用声明的软件包 |
-| `dotkit add SOURCE [--name NAME] [--mode MODE] [--permissions 0755] [--replace]` | 登记 dotfile；`--replace` 仅部署该 dotfile |
+| `dotkit add SOURCE [--name NAME] [--permissions 0755] [--replace]` | 登记 dotfile；`--replace` 仅部署该 dotfile |
 | `dotkit edit PATH`                                                               | 编辑已登记的源文件                         |
 | `dotkit encrypt [PATH...]`                                                       | 原地加密明文文件并自动更新加密规则         |
 | `dotkit decrypt [PATH...]`                                                       | 原地解密已配置的加密文件                   |
@@ -82,20 +82,23 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 
 - 应用摘要同时显示 `软件包 已安装数/总数` 和 `配置 已同步数/总数`；对应类别仍在检测时显示 `…/总数`；
 - 展开后按实际执行顺序列出当前应用的全部条目：`apply` 为 `pre_install` Hook、软件包、配置、`post_install` Hook；`unapply` 为 `pre_uninstall` Hook、配置恢复、软件包卸载、`post_uninstall` Hook。`unapply` 即使没有可执行操作也保留声明，无需恢复的配置显示“已恢复”，无需卸载的软件包显示“已卸载”，仍由其他主机或应用引用时显示“已保留”；
-- 软件包行按 `包名`、`管理器`、`状态` 排列，配置行按 `目标路径`、`模式`、`状态` 排列，Hook 行按 `阶段`、`Hook`、`状态` 排列，状态始终在最后一列；底部详情会显示 Hook 的实际命令；
-- 目标路径在主列表中使用 `~/` 缩写；选中后在底部详情中显示仓库源路径、完整绝对路径、权限、排除项和具体加密文件；
-- 加密只适用于 `copy` 或 `template` 模式，使用 Nerd Font 锁字符 ``（`U+F13E`）标记；目录规则内任一文件加密时，在该规则行显示锁；
+- 软件包行按 `包名`、`管理器`、`状态` 排列，配置行按 `目标路径`、`file`/`template`/`encrypt`、`状态` 排列，Hook 行按 `阶段`、`Hook`、`状态` 排列，类型与状态列在所有条目间共享固定宽度并对齐，状态始终在最后一列；加密模板在类型列显示 `encrypt`，详情中仍分别显示 `Template` 与 `Encrypted`；底部详情会显示 Hook 的实际命令；
+- 目标路径在主列表中使用 `~/` 缩写；选中后在底部详情中显示模板、加密、权限、排除项和备注，并把源文件绝对路径与目标路径放在最后，内容超出面板时显示随滚动位置移动的滚动条；
+- 加密适用于普通文件和模板，类型列显示 `encrypt`；目录规则内任一文件加密时，该规则行同样显示 `encrypt`；
 - 绿色表示 `已安装`、`已同步` 或 `已执行`，黄色表示 `未安装`、`待同步` 或 `待执行`，蓝色动态指示 `检测中`、`安装中`、`部署中` 或 `执行中`，红色表示对应失败状态，灰色表示 `状态未知`。
 - Hook 执行结束后会把阶段、命令、执行时间及成功或失败信息写入状态文件；再次打开面板时，最近执行成功的 Hook 显示“已执行”，失败的 Hook 保留待执行状态并在详情中显示上次错误；
 
 交互按键：
 
-- `↑/↓` 或 `j/k` 选择分组或条目；
-- `空格` 展开全部应用分组；
-- `→` 或 `l` 展开当前应用，`←` 或 `h` 收起当前应用并定位到分组行；
+- `Tab` 在列表和 Details 之间切换激活分区，标题前的 `●` 表示当前激活分区；
+- 列表激活时，`↑/↓` 或 `j/k` 选择分组或条目，`PgUp/PgDn` 翻页，`空格` 展开或折叠当前选中项所属的应用；
+- Details 或日志激活时，`↑/↓` 或 `j/k` 逐行滚动，`PgUp/PgDn` 或 `空格` 翻页，鼠标滚轮也滚动当前激活分区；
+- 鼠标左键点击 Apps 或 Details 区域会直接激活该分区；
+- 详情或日志区域支持双击单词或拖选文本，选中内容会高亮并自动通过 OSC 52 写入终端剪贴板，无需切换鼠标模式；`v` 仍作为释放终端原生鼠标捕获的备用键保留；
+- 列表激活时，`→` 或 `l` 展开当前应用，`←` 或 `h` 收起当前应用并定位到分组行；
 - 检测期间可以展开和选择，但 `Enter` 执行保持禁用；
 - 检测完成后按 `Enter` 执行，`Esc` 或 `q` 取消；`--yes` 会在检测完成后自动执行，`--dry-run` 在检测完成后退出；
-- 执行中的条目会自动展开并定位，底部切换为该条目的日志；审查阶段底部显示选中项详情，`PgUp/PgDn` 可滚动详情或日志；
+- 执行中的条目会自动展开并定位，底部切换为该条目的日志；审查阶段底部显示选中项详情；
 - `Ctrl+C` 在检测阶段取消检测，在执行阶段取消当前子进程及后续操作，并等待清理完成后退出面板。
 
 输出不是终端或 `TERM=dumb` 时自动退回纯文本计划和日志，不输出全屏控制序列。交互式 Hook 会暂时交还终端给子进程，结束后恢复状态面板。
@@ -104,7 +107,7 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 
 执行软件包、Hook 或加密步骤期间按 `Ctrl+C` 会取消当前子进程、停止后续操作并正常释放锁；已完成的步骤会保留，重新运行会重新检查现状并继续未完成部分。
 
-重复 `apply` 时，已与期望状态一致的配置部署不会进入计划，也不会重复创建链接、写入文件或备份：`symlink` 比较链接目标，`copy`/`template` 比较内容与权限，加密 `copy` 还会比较密文摘要和明文目标。加密 `template` 无法在 dry-run 阶段无副作用地验证渲染结果，因此每次都会重新部署。
+重复 `apply` 时，已与期望状态一致的配置部署不会进入计划，也不会重复写入文件或备份。普通文件比较内容与权限；`.tmpl` 文件先渲染，再比较渲染结果与权限；加密普通文件还会比较密文摘要与明文目标，加密模板则解密临时副本后比较渲染结果。
 
 ## 应用声明
 
@@ -125,7 +128,6 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
   config:
     - source: .configs/vscode
       permissions: "0755"
-      mode: symlink
       exclude:
         - User/settings.json
       targets:
@@ -134,7 +136,6 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
         linux: ~/.config/Code/User
     - source: .configs/vscode/User/settings.json
       encrypt: true
-      mode: copy
       targets:
         windows: "${LOCALAPPDATA}/Programs/Microsoft VS Code/User/settings.json"
         darwin: ~/Library/Application Support/Code/User/settings.json
@@ -171,39 +172,39 @@ dotkit init --mode git --branch main --url https://github.com/example/dotfiles.g
 
 ## 配置部署
 
-每条 `config` 规则都显式包含 `source`、`targets`、`mode` 和可选的 `encrypt`、`exclude`、`permissions`：
+每条 `config` 规则都显式包含 `source`、`targets` 和可选的 `encrypt`、`exclude`、`permissions`：
 
 | 字段          | 说明                                                                           |
 | ------------- | ------------------------------------------------------------------------------ |
 | `source`      | 仓库内文件或目录，相对于仓库根目录；不要求位于 `.configs/<应用名>`             |
-| `mode`        | `symlink`（默认）、`copy` 或 `template`                                        |
 | `targets`     | 平台到目标路径的映射；支持 `~` 和 `${ENV}`，相对路径相对于仓库根目录           |
-| `encrypt`     | 该源按密文处理；仅支持 `copy` 和 `template`，不能是 `symlink`                  |
+| `encrypt`     | 该源按密文处理；普通文件与模板均可加密                                         |
 | `exclude`     | 目录源内不部署的相对路径列表，可用于把加密文件拆到单独规则                      |
-| `permissions` | 八进制权限，如 `"0644"`、`"0755"`；仅用于 `copy` 和 `template`                 |
+| `permissions` | 八进制权限，如 `"0644"`、`"0755"`                                              |
 
-`mode` 表示部署方式，`permissions` 表示目标文件权限，两者不要混用。
+所有配置都物化为普通文件，不再支持软链接部署。`permissions` 表示目标文件权限，与模板渲染无关。
 
 ### 权限与可执行位
 
-- 未声明 `permissions` 时，`copy` 和 `template` 保留源文件权限；目录逐文件部署时也保留每个文件和目录的权限。
-- 声明 `permissions` 时，`copy` 和 `template` 会强制设置所有部署文件的权限，目录本身仍保留源目录权限。
+- 未声明 `permissions` 时，保留源文件权限；目录逐文件部署时也保留每个文件和目录的权限。
+- 声明 `permissions` 时，会强制设置所有部署文件的权限，目录本身仍保留源目录权限。
 - `add` 为普通文件登记时会记录当前权限；也可用 `--permissions 0755` 显式指定。
-- `symlink` 直接指向源文件或受限状态副本，不单独修改链接权限，实际权限来自目标文件。
 - 加密和加解密临时文件都会恢复源文件的权限和可执行位。
 - Git 只跟踪可执行位，不保存完整 POSIX 权限；目标上的完整权限由 `permissions` 或当前源文件模式决定。
 
 ### 目录源
 
-目录源按文件逐项处理，所有普通文件都按相对路径部署，文件名和扩展名不触发加解密；空目录也会保留。`exclude` 中的文件或目录会跳过且不部署，路径相对于该规则的 `source`。若需要把特定文件映射到别的目标或单独加密，请先在目录规则中 `exclude` 它，再为其编写独立规则。
+目录源按文件逐项处理；空目录也会保留。`exclude` 中的文件或目录会跳过且不部署，路径相对于该规则的 `source`。普通文件保持原名，名称以 `.tmpl` 结尾的文件会渲染并移除后缀后部署，例如 `config.tmpl` 生成目标 `config`。如果同一目录内的不同源会映射到同一目标，部署计划直接报错。
+
+单文件规则始终部署到 `targets` 中明确写出的路径，不会修改目标名。若需要把特定文件映射到别的目标或单独加密，请先在目录规则中 `exclude` 它，再为其编写独立规则。
 
 ### 原子替换
 
-`copy` 和 `template` 先在同目录创建临时文件，写入并同步后再替换目标。被替换的旧内容保存在 `.dotkit/.state/backups/`，执行时会输出备份路径，状态记录保存内容摘要和最近一次可用于恢复的备份。
+普通文件和模板都先在同目录创建临时文件，写入并同步后再替换目标。目标原本是软链接时会备份链接本身并替换为普通文件，不会跟随链接修改它指向的文件。被替换的旧内容保存在 `.dotkit/.state/backups/`，执行时会输出备份路径，状态记录保存内容摘要和最近一次可用于恢复的备份。
 
 ## 模板
 
-`template` 使用 Go `text/template`。模板只能读取以下数据：
+文件名以 `.tmpl` 结尾时使用 Go `text/template` 渲染；其他文件按原始字节复制，其中的 `{{ ... }}` 保持原样。模板只能读取以下数据：
 
 ```go
 {{ .Host.os }}                 // 主机事实：user、os、distro、hostname、arch
@@ -320,6 +321,13 @@ encryption:
     - "{action}"
     - "{file}"
   timeout: 60s
+  session:
+    env: BW_SESSION
+    command:
+      - bw
+      - unlock
+      - --raw
+    timeout: 2m
 ```
 
 ```yaml
@@ -327,7 +335,6 @@ encryption:
 - name: app
   config:
     - source: .configs/ghostty/themes
-      mode: symlink
       exclude:
         - omniwm-dark
       targets:
@@ -335,7 +342,6 @@ encryption:
         linux: ~/.config/ghostty/themes
     - source: .configs/ghostty/themes/omniwm-dark
       encrypt: true
-      mode: copy
       targets:
         darwin: ~/.config/ghostty/themes/omniwm-dark
         linux: ~/.config/ghostty/themes/omniwm-dark
@@ -345,7 +351,6 @@ encryption:
 
 - 文件规则只处理该文件。
 - 目录规则处理目录内所有普通文件，并跳过 `exclude` 中的文件或子目录。
-- 加密规则只支持 `copy` 和 `template`；显式 `symlink` 或默认模式为 `symlink` 时加载配置直接报错。
 - 多个应用声明同一加密源时会合并登记；同一路径按完整路径去重。
 
 加密和解密都原地替换文件，不生成额外后缀，也不保存明文副本。临时文件会保留原权限和执行位；只有输出文件头符合预期时才替换原文件。
@@ -366,8 +371,8 @@ encryption:
 
 `dotkit encrypt PATH...` 自动生成规则的方式：
 
-- 已存在源路径相同的规则：设置 `encrypt: true`；若原模式为 `symlink` 则改为 `copy`，`template` 保持不变。
-- 只被目录规则覆盖：在该目录规则的 `exclude` 中加入文件的相对路径，再追加一条单文件规则。新规则设置 `encrypt: true`，继承目录规则的 `targets` 和 `permissions`，模式继承 `copy`/`template`，目录为 `symlink` 时改为 `copy`。
+- 已存在源路径相同的规则：设置 `encrypt: true`，保留其余字段与模板后缀。
+- 只被目录规则覆盖：在该目录规则的 `exclude` 中加入文件的相对路径，再追加一条单文件规则。新规则设置 `encrypt: true`，继承目录规则的 `targets` 和 `permissions`；源路径保留 `.tmpl` 后缀时继续按模板部署。
 - 同时存在精确规则和覆盖它的目录规则：精确规则改为加密，目录规则补 `exclude`，不重复生成文件规则。
 - 同时被多个目录规则覆盖：无法确定继承哪一份配置，命令报错并保留配置文件不变，需要先手动拆分。
 - 文件不属于任何应用配置源：无法自动登记，命令报错。
@@ -378,9 +383,8 @@ encryption:
 
 `apply` 从不改写仓库密文：
 
-- `copy`：解密到状态目录临时文件，再原子复制到目标。
-- `template`：先解密临时副本，再渲染并原子写入目标。
-- 加密规则不支持 `symlink`，避免把明文长期放在磁盘或把密文直接链接到目标。
+- 普通文件：解密到临时文件，再原子复制到目标。
+- `.tmpl` 文件：先解密临时副本，再渲染并原子写入目标。
 - 加密规则中的文件已经原地解密时，直接使用当前明文部署，不再调用解密适配器；之后重新加密会使部署摘要变化并在下次 `apply` 更新目标。
 - 目录规则按文件处理并跳过 `exclude`；被排除的加密文件由独立规则部署，两种规则不会争用同一目标。
 
@@ -401,6 +405,27 @@ encryption:
 脚本路径相对于仓库根目录解析，也可使用绝对路径或 PATH 中的可执行文件。
 
 dotkit 每次先把输入复制到目标同目录临时文件，脚本成功并通过文件头检查后再原子替换目标。操作前写入 `.dotkit/.state/checkpoint.yaml`，完成后再清除；中断后根据目标摘要和临时文件摘要判断实际状态，无法确认时拒绝覆盖并保留检查点供人工检查。
+
+### 会话授权
+
+`encryption.session` 用于在真正需要加解密时获取适配器所需的会话环境变量。TUI 中只有按回车开始执行计划后，且计划确实需要解密密文时才授权一次；批准后的会话只保存在当前进程内存中，并复用于本次计划的所有解密和模板检查。未授权前的状态检查不会为了核对加密模板而调用适配器，相关项会保持待检查状态，执行计划时再完成核对。
+
+```yaml
+encryption:
+  session:
+    env: BW_SESSION
+    command:
+      - bw
+      - unlock
+      - --raw
+    timeout: 2m
+```
+
+- `session.env` 默认是 `BW_SESSION`。环境变量已有非空值时直接复用，不执行命令。
+- 环境变量缺失时才执行 `session.command`。命令的标准输出会去掉末尾换行后作为会话值，不会写入日志、状态或命令行参数；标准错误和密码提示保留给终端显示。在 TUI 中执行时会临时释放终端，因此 `bw` 等工具可以正常交互。
+- 同一个计划只执行一次授权命令，后续所有加解密操作复用该会话。
+- 未配置 `session`，或 `session` 中没有配置 `command` 时，dotkit 不会调用 `bw unlock` 或其他解锁命令，只允许使用环境中已有的 `BW_SESSION`；直接通过 `DOTKIT_AGE_PUBLIC_KEY` 或 `DOTKIT_AGE_PRIVATE_KEY` 提供密钥的方式仍然有效。
+- `dotkit encrypt`、`dotkit decrypt` 和 `dotkit edit` 在需要调用加密适配器时也使用同一套会话授权逻辑。
 
 ### 仓库自带的 age 脚本
 
@@ -423,6 +448,8 @@ export BW_SESSION="$(bw unlock --raw)"
 dotkit decrypt .configs/app/secret
 ```
 
+配置了 `encryption.session` 时，在 TUI 中按回车执行计划或运行加解密命令即可触发授权，`age.sh` 只读取 dotkit 注入或环境中已有的 `BW_SESSION`，不会自己执行 `bw unlock`。
+
 Bitwarden 模式需要 `bw` 和 `jq`。可用以下环境变量覆盖默认值：
 
 - `DOTKIT_AGE_BW_ITEM`：Bitwarden 条目名，默认 `age-main`。
@@ -436,12 +463,14 @@ Bitwarden 模式需要 `bw` 和 `jq`。可用以下环境变量覆盖默认值�
 ### add
 
 ```bash
-dotkit add ~/.config/ghostty/config --name ghostty --mode copy --permissions 0644
+dotkit add ~/.config/ghostty/config --name ghostty --permissions 0644
 dotkit add ~/.config/ghostty/config --replace
+dotkit add ~/.config/app/config.tmpl --replace
 ```
 
 - 从实际路径推断应用名；`--name` 可覆盖。
 - 默认复制到 `.configs/<应用名>/...`，登记当前平台目标，并保留文件权限。
+- `.tmpl` 后缀保留在仓库源中；未指定 `--target` 时，部署目标自动移除该后缀。
 - `~/.config/<应用名>/...` 下的文件或目录会保留相对层级，例如 `~/.config/ghostty/themes/omniwm-dark` 保存为 `.configs/ghostty/themes/omniwm-dark`。
 - 登记应用后自动把应用名加入全局 `host` 对应的本机声明 `applications.include`；再次登记会补齐缺失的 include，但不会产生重复项。
 - 仓库源已存在时询问 `overwrite/rename/cancel`；`--on-conflict` 可指定策略，重命名支持多版本共存。
@@ -475,7 +504,7 @@ dotkit unapply -f .dotkit/hosts/macbook.yaml --force --yes
 `.dotkit/.state/` 保存：
 
 - 运行锁；
-- 文件所有权、部署模式和内容摘要；
+- 文件所有权、权限、模板对应的渲染结果和内容摘要；
 - 包所有权、引用主机和来源；
 - Hook 最近一次执行阶段、命令、时间、成功状态及错误信息；
 - 部署前备份；

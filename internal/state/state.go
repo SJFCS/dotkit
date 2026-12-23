@@ -23,7 +23,6 @@ type FileRecord struct {
 	Source       string   `yaml:"source"`
 	App          string   `yaml:"app"`
 	Rule         string   `yaml:"rule"`
-	Mode         string   `yaml:"mode"`
 	Permissions  string   `yaml:"permissions,omitempty"`
 	Encrypt      bool     `yaml:"encrypt,omitempty"`
 	SourceDigest string   `yaml:"source_digest,omitempty"`

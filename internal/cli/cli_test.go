@@ -47,7 +47,6 @@ func TestApplyUnapplyRestoreAndKeepConfigDefinitions(t *testing.T) {
   config:
     - source: .configs/app/config
       permissions: "0640"
-      mode: copy
       targets:
         linux: %q
 `, target)
@@ -102,7 +101,6 @@ func TestApplySkipsSatisfiedDeployment(t *testing.T) {
 	appYAML := fmt.Sprintf(`- name: ghostty
   config:
     - source: .configs/ghostty/themes
-      mode: symlink
       targets:
         linux: %q
 `, target)
@@ -121,13 +119,14 @@ func TestApplySkipsSatisfiedDeployment(t *testing.T) {
 	if !strings.Contains(stdout, "Config deploy") {
 		t.Fatalf("first apply plan did not include deployment:\n%s", stdout)
 	}
-	link, err := os.Readlink(filepath.Join(target, "omniwm-dark"))
+	deployed, err := os.Lstat(filepath.Join(target, "omniwm-dark"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if link != filepath.Join(source, "omniwm-dark") {
-		t.Fatalf("symlink target = %q, want %q", link, filepath.Join(source, "omniwm-dark"))
+	if !deployed.Mode().IsRegular() {
+		t.Fatalf("deployed mode = %s, want regular file", deployed.Mode())
 	}
+	assertFileContent(t, filepath.Join(target, "omniwm-dark"), "dark")
 
 	code, stdout, stderr = runCLI(root, "", "apply", "-f", ".dotkit/hosts/test.yaml", "--dry-run")
 	if code != 0 {
@@ -176,7 +175,7 @@ func TestAddOnlyRegistersAndReplaceDoesNotTouchPackages(t *testing.T) {
 	}
 	appPath := filepath.Join(root, ".dotkit", "applications", "tool.yaml")
 
-	code, _, stderr := runCLI(root, "", "add", "--name", "tool", "--mode", "copy",
+	code, _, stderr := runCLI(root, "", "add", "--name", "tool",
 		"--permissions", "0755", actual)
 	if code != 0 {
 		t.Fatalf("add failed: %s", stderr)
@@ -205,7 +204,7 @@ func TestAddOnlyRegistersAndReplaceDoesNotTouchPackages(t *testing.T) {
 		t.Fatalf("global host = %q, want test", global.Host)
 	}
 
-	code, _, stderr = runCLI(root, "", "add", "--name", "tool", "--mode", "copy",
+	code, _, stderr = runCLI(root, "", "add", "--name", "tool",
 		"--permissions", "0755", "--replace", "--on-conflict", "overwrite", actual)
 	if code != 0 {
 		t.Fatalf("add --replace failed without a valid package manager: %s", stderr)
@@ -261,7 +260,7 @@ func TestAddPreservesOriginalConfigSubpath(t *testing.T) {
 	actual := filepath.Join(base, "home", ".config", "ghostty", "themes", "omniwm-dark")
 	writeTestFile(t, filepath.Join(actual, "colors.toml"), "theme", 0o644)
 
-	code, _, stderr := runCLI(root, "", "add", "--mode", "symlink", actual)
+	code, _, stderr := runCLI(root, "", "add", actual)
 	if code != 0 {
 		t.Fatalf("add failed: %s", stderr)
 	}
@@ -275,6 +274,36 @@ func TestAddPreservesOriginalConfigSubpath(t *testing.T) {
 	for _, expected := range []string{
 		"source: .configs/ghostty/themes/omniwm-dark",
 		"linux: " + actual,
+	} {
+		if !strings.Contains(appData, expected) {
+			t.Fatalf("application YAML missing %q:\n%s", expected, appData)
+		}
+	}
+}
+
+func TestAddTemplateKeepsSourceSuffixAndDeploysWithoutIt(t *testing.T) {
+	isolateCLIConfig(t)
+	base := t.TempDir()
+	root := createRepo(t, filepath.Join(base, "repo"), "", "", "")
+	actual := filepath.Join(base, "home", ".config", "app", "config.tmpl")
+	writeTestFile(t, actual, "os={{ .Host.os }}", 0o640)
+
+	code, _, stderr := runCLI(root, "", "add", "--replace", actual)
+	if code != 0 {
+		t.Fatalf("add failed: %s", stderr)
+	}
+
+	repoSource := filepath.Join(root, ".configs", "app", "config.tmpl")
+	assertFileContent(t, repoSource, "os={{ .Host.os }}")
+	target := filepath.Join(filepath.Dir(actual), "config")
+	assertFileContent(t, target, "os=linux")
+	if _, err := os.Lstat(actual); err != nil {
+		t.Fatalf("original template source was changed: %v", err)
+	}
+	appData := string(mustRead(t, filepath.Join(root, ".dotkit", "applications", "app.yaml")))
+	for _, expected := range []string{
+		"source: .configs/app/config.tmpl",
+		"linux: " + target,
 	} {
 		if !strings.Contains(appData, expected) {
 			t.Fatalf("application YAML missing %q:\n%s", expected, appData)
@@ -419,11 +448,9 @@ func TestEncryptDecryptClassifiesConfiguredFilesInPlace(t *testing.T) {
   config:
     - source: .configs/app/secret
       encrypt: true
-      mode: copy
       targets:
         linux: /tmp/first
     - source: .configs/app/plain
-      mode: copy
       targets:
         linux: /tmp/plain
 `
@@ -501,7 +528,6 @@ func TestExplicitEncryptionOnlyTransformsNamedFileAndRegistersIt(t *testing.T) {
   config:
     - source: .configs/app
       permissions: "0751"
-      mode: symlink
       exclude:
         - existing
       targets:
@@ -541,14 +567,14 @@ func TestExplicitEncryptionOnlyTransformsNamedFileAndRegistersIt(t *testing.T) {
 		t.Fatalf("config rules = %#v", apps[0].Config)
 	}
 	parent := apps[0].Config[0]
-	if parent.Mode != "symlink" || parent.Permissions != "0751" ||
+	if parent.Permissions != "0751" ||
 		len(parent.Exclude) != 2 || parent.Exclude[0] != "existing" ||
 		parent.Exclude[1] != "first" {
 		t.Fatalf("updated parent rule = %#v", parent)
 	}
 	child := apps[0].Config[1]
 	if child.Source != ".configs/app/first" || !child.Encrypt ||
-		child.Mode != "copy" || child.Permissions != "0751" ||
+		child.Permissions != "0751" ||
 		child.Targets["linux"] != "/tmp/app-tree/first" {
 		t.Fatalf("generated child rule = %#v", child)
 	}
@@ -602,7 +628,6 @@ func TestPackageLifecycleUsesInstalledCheckAndUninstallsOnUnapply(t *testing.T) 
       args: [--flag]
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
 `, target)
@@ -656,7 +681,6 @@ func TestPackageWithoutInstalledCheckIsIdempotentAndUninstallsOnUnapply(t *testi
     - testmgr: widget
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
 `, target)
@@ -772,7 +796,6 @@ func TestHookLifecycleWrapsApplyAndUnapply(t *testing.T) {
     - testmgr: widget
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
   hooks:
@@ -893,7 +916,6 @@ func TestApplySkipFlagsKeepPackageAndConfigPhasesIndependent(t *testing.T) {
     - testmgr: widget
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
 `, target)
@@ -964,7 +986,6 @@ func TestUnapplySkipFlagsKeepPackageAndConfigPhasesIndependent(t *testing.T) {
     - testmgr: widget
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
 `, target)
@@ -1022,7 +1043,6 @@ func TestApplyEncryptedSourceDoesNotRewriteRepository(t *testing.T) {
 	appYAML := fmt.Sprintf(`- name: app
   config:
     - source: .configs/app/themes
-      mode: copy
       permissions: "0644"
       exclude:
         - secret
@@ -1030,7 +1050,6 @@ func TestApplyEncryptedSourceDoesNotRewriteRepository(t *testing.T) {
         linux: %q
     - source: .configs/app/themes/secret
       encrypt: true
-      mode: copy
       permissions: "0751"
       targets:
         linux: %q
@@ -1075,7 +1094,6 @@ func TestEditEncryptedFileTransformsInPlace(t *testing.T) {
   config:
     - source: .configs/app/secret
       encrypt: true
-      mode: copy
       targets:
         linux: /tmp/edit-target
 `
@@ -1119,6 +1137,11 @@ func TestInitCreatesUsableRepository(t *testing.T) {
 	if cfg.Encryption.MagicHeader != "age-encryption.org/v1" {
 		t.Fatalf("magic header = %q", cfg.Encryption.MagicHeader)
 	}
+	if cfg.Encryption.Session == nil ||
+		cfg.Encryption.SessionEnvName() != "BW_SESSION" ||
+		strings.Join(cfg.Encryption.SessionCommand(), " ") != "bw unlock --raw" {
+		t.Fatalf("encryption session = %#v", cfg.Encryption.Session)
+	}
 	for manager, want := range map[string]string{
 		"brew":   "brew list --versions neovim",
 		"pacman": "pacman -Q neovim",
@@ -1159,6 +1182,9 @@ func TestInitCreatesUsableRepository(t *testing.T) {
 		!strings.Contains(ageData, "DOTKIT_AGE_PRIVATE_KEY") ||
 		!strings.Contains(ageData, "bw get item") {
 		t.Fatalf("initialized age.sh is incomplete:\n%s", ageData)
+	}
+	if strings.Contains(ageData, "bw unlock") {
+		t.Fatalf("initialized age.sh still unlocks Bitwarden itself:\n%s", ageData)
 	}
 	if runtime.GOOS != "windows" {
 		assertFileMode(t, ageScript, 0o755)
@@ -1202,7 +1228,6 @@ package_managers:
     linux: [brew]
   managers: {}
 config:
-  default_mod: copy
   backup_existing: true
   overwrite: true
   backup_suffix: ".dotkit.bak"
@@ -1420,7 +1445,6 @@ package_managers:
         update: [update]
         upgrade: [upgrade]
 config:
-  default_mod: copy
   backup_existing: true
   overwrite: true
   backup_suffix: ".dotkit.bak"

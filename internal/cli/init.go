@@ -399,7 +399,6 @@ package_managers:
         uninstall: [uninstall, -g, "$package"]
 
 config:
-  default_mod: symlink
   backup_existing: true
   overwrite: true
   backup_suffix: ".dotkit.bak"
@@ -419,6 +418,13 @@ encryption:
     - "{action}"
     - "{file}"
   timeout: 60s
+  session:
+    env: BW_SESSION
+    command:
+      - bw
+      - unlock
+      - --raw
+    timeout: 2m
 `
 
 const defaultHostYAML = `- name: %s

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"dotkit/internal/config"
+	"dotkit/internal/crypto"
 	"dotkit/internal/deploy"
 	"dotkit/internal/packages"
 	"dotkit/internal/planner"
@@ -36,6 +37,11 @@ func (a *App) buildApplyDashboardInventory(
 
 	platform := a.platform()
 	facts := a.hostFacts()
+	var checkCrypto *crypto.Manager
+	if env := crypto.ExistingSession(cfg.Encryption); env != nil {
+		checkCrypto = a.newCryptoManagerWithEnv(cfg, store, nil, nil, env)
+		checkCrypto.State = nil
+	}
 	registeredFiles := map[string]config.EncryptionFile{}
 	if !options.skipConfig {
 		var err error
@@ -126,28 +132,36 @@ func (a *App) buildApplyDashboardInventory(
 					registeredFiles,
 				)
 				encrypted, encryptedFiles := encryptedRuleDetails(rule, source, registeredFiles)
-				if operation.Mode == "symlink" {
-					encrypted = false
-					encryptedFiles = nil
-				}
 				checkFacts := facts
 				item := tui.PlanItem{
 					Kind:           tui.ItemConfig,
 					Target:         target,
-					Mode:           operation.Mode,
+					Template:       operation.Template,
 					Encrypted:      encrypted,
 					EncryptedFiles: encryptedFiles,
 					Source:         rule.Source,
 					SourcePath:     source,
 					Excludes:       append([]string(nil), rule.Exclude...),
 					Permissions:    rule.Permissions,
-					Check: func(context.Context) tui.CheckResult {
-						satisfied, err := deploy.IsSatisfied(cfg, store, operation, checkFacts)
-						inspections.recordConfig(operation.Rule, satisfied, err)
+					Check: func(checkCtx context.Context) tui.CheckResult {
+						result, err := deploy.InspectSatisfaction(
+							checkCtx,
+							cfg,
+							store,
+							operation,
+							checkFacts,
+							checkCrypto,
+						)
 						if err != nil {
+							inspections.recordConfig(operation.Rule, false, err)
 							return tui.CheckResult{Err: err}
 						}
-						if satisfied {
+						if result.NeedsDecryption {
+							inspections.markConfigNeedsCrypto(operation.Rule)
+							return tui.CheckResult{State: tui.CheckPending}
+						}
+						inspections.recordConfig(operation.Rule, result.Satisfied, nil)
+						if result.Satisfied {
 							return tui.CheckResult{State: tui.CheckReady}
 						}
 						return tui.CheckResult{State: tui.CheckPending}
@@ -184,15 +198,6 @@ func inventoryEncryptionFiles(
 		for _, rule := range app.Config {
 			if !rule.Encrypt {
 				continue
-			}
-			mode := config.EffectiveRuleMode(cfg, rule)
-			if mode != "copy" && mode != "template" {
-				return nil, fmt.Errorf(
-					"application %q encrypted source %s uses unsupported mode %q; use copy or template",
-					app.Name,
-					rule.Source,
-					mode,
-				)
 			}
 			source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
 			info, err := os.Lstat(source)
@@ -433,14 +438,10 @@ func unapplyDashboardItem(
 		if store != nil {
 			record = store.Data.Files[operation.Target]
 		}
-		mode := operation.Mode
 		encrypted := false
 		permissions := operation.Permissions
 		if record != nil {
-			if mode == "" {
-				mode = record.Mode
-			}
-			encrypted = record.Encrypt && mode != "symlink"
+			encrypted = record.Encrypt
 			if permissions == "" {
 				permissions = record.Permissions
 			}
@@ -454,7 +455,7 @@ func unapplyDashboardItem(
 		return tui.PlanItem{
 			Kind:        tui.ItemConfig,
 			Target:      operation.Target,
-			Mode:        mode,
+			Template:    operation.Template,
 			Encrypted:   encrypted,
 			Source:      operation.Source,
 			Permissions: permissions,
@@ -507,7 +508,7 @@ func unapplyConfigPlaceholder(
 	rule config.ConfigRule,
 	target string,
 ) tui.PlanItem {
-	mode := config.EffectiveRuleMode(cfg, rule)
+	template := config.IsTemplateFile(rule.Source)
 	ready := "Restored"
 	note := "No dotkit deployment record to restore"
 	if store != nil {
@@ -520,8 +521,8 @@ func unapplyConfigPlaceholder(
 	return tui.PlanItem{
 		Kind:           tui.ItemConfig,
 		Target:         target,
-		Mode:           mode,
-		Encrypted:      rule.Encrypt && mode != "symlink",
+		Template:       template,
+		Encrypted:      rule.Encrypt,
 		Source:         rule.Source,
 		SourcePath:     filepath.Clean(cfg.ResolveSourcePath(rule.Source)),
 		Excludes:       append([]string(nil), rule.Exclude...),

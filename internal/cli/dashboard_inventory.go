@@ -174,7 +174,6 @@ func checkpointDashboardItem(checkpoint *state.Checkpoint) tui.PlanItem {
 	return tui.PlanItem{
 		Kind:   tui.ItemConfig,
 		Target: checkpoint.Target,
-		Mode:   "Recover checkpoint",
 		Note:   fmt.Sprintf("Recover unfinished encryption operation: %s", checkpoint.Operation),
 		Labels: tui.ItemLabels{
 			Ready:   "Restored",

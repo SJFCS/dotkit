@@ -38,28 +38,28 @@ func (e *Engine) DeployRule(ctx context.Context, operation planner.Operation) er
 	if err != nil {
 		return fmt.Errorf("config source %s: %w", source, err)
 	}
-	mode := operation.Mode
-	if mode == "" {
-		mode = e.Config.DefaultMode()
-	}
 	fileMode, err := config.ParsePermissions(operation.Permissions)
 	if err != nil {
 		return err
 	}
 	target := e.Config.ResolveTargetPath(operation.Target)
 	if sourceInfo.IsDir() {
-		return e.deployDirectory(ctx, operation, source, target, mode, fileMode)
+		return e.deployDirectory(ctx, operation, source, target, fileMode)
 	}
-	return e.deployFile(ctx, operation, source, target, "", mode, fileMode)
+	return e.deployFile(ctx, operation, source, target, fileMode)
 }
 
 func (e *Engine) deployDirectory(
 	ctx context.Context,
 	operation planner.Operation,
-	sourceRoot, targetRoot, mode string,
+	sourceRoot, targetRoot string,
 	fileMode *os.FileMode,
 ) error {
 	rootInfo, err := os.Lstat(sourceRoot)
+	if err != nil {
+		return err
+	}
+	entries, err := planDirectoryEntries(sourceRoot, operation.Excludes)
 	if err != nil {
 		return err
 	}
@@ -87,46 +87,28 @@ func (e *Engine) deployDirectory(
 	if err := os.Chmod(targetRoot, rootInfo.Mode().Perm()); err != nil {
 		return err
 	}
-	return filepath.WalkDir(sourceRoot, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == sourceRoot {
-			return nil
-		}
-		relative, err := filepath.Rel(sourceRoot, path)
-		if err != nil {
-			return err
-		}
-		if config.RuleExcludes(config.ConfigRule{Exclude: operation.Excludes}, relative) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			destination := filepath.Join(targetRoot, relative)
-			if err := os.MkdirAll(destination, info.Mode().Perm()); err != nil {
+	for _, entry := range entries {
+		destination := filepath.Join(targetRoot, entry.targetRelative)
+		if entry.directory {
+			if err := os.MkdirAll(destination, entry.info.Mode().Perm()); err != nil {
 				return err
 			}
-			return os.Chmod(destination, info.Mode().Perm())
+			if err := os.Chmod(destination, entry.info.Mode().Perm()); err != nil {
+				return err
+			}
+			continue
 		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("unsupported source entry %s", path)
+		if err := e.deployFile(ctx, operation, entry.source, destination, fileMode); err != nil {
+			return err
 		}
-		destination := filepath.Join(targetRoot, relative)
-		return e.deployFile(ctx, operation, path, destination, relative, mode, fileMode)
-	})
+	}
+	return nil
 }
 
 func (e *Engine) deployFile(
 	ctx context.Context,
 	operation planner.Operation,
-	source, target, relative, mode string,
+	source, target string,
 	fileMode *os.FileMode,
 ) error {
 	encrypted := false
@@ -137,13 +119,13 @@ func (e *Engine) deployFile(
 			return err
 		}
 	}
-	return e.deployEntry(ctx, operation, source, target, relative, mode, fileMode, encrypted)
+	return e.deployEntry(ctx, operation, source, target, fileMode, encrypted)
 }
 
 func (e *Engine) deployEntry(
 	ctx context.Context,
 	operation planner.Operation,
-	source, target, relative, mode string,
+	source, target string,
 	fileMode *os.FileMode,
 	encrypted bool,
 ) error {
@@ -152,7 +134,7 @@ func (e *Engine) deployEntry(
 		return err
 	}
 	desiredMode := sourceInfo.Mode().Perm()
-	if fileMode != nil && mode != "symlink" {
+	if fileMode != nil {
 		desiredMode = *fileMode
 	}
 	existingRecord := e.State.Data.Files[target]
@@ -183,28 +165,15 @@ func (e *Engine) deployEntry(
 	}
 	defer cleanupTemporary()
 
-	switch mode {
-	case "copy":
-		prepared := source
-		if encrypted {
-			temporary = e.tempPath()
-			if err := e.Crypto.Decrypt(ctx, source, temporary); err != nil {
-				return fmt.Errorf("decrypt %s: %w", source, err)
-			}
-			prepared = temporary
+	prepared := source
+	if encrypted {
+		temporary = e.tempPath()
+		if err := e.Crypto.Decrypt(ctx, source, temporary); err != nil {
+			return fmt.Errorf("decrypt %s: %w", source, err)
 		}
-		if err := fsutil.AtomicCopyFile(prepared, target, desiredMode); err != nil {
-			return err
-		}
-	case "template":
-		prepared := source
-		if encrypted {
-			temporary = e.tempPath()
-			if err := e.Crypto.Decrypt(ctx, source, temporary); err != nil {
-				return fmt.Errorf("decrypt %s: %w", source, err)
-			}
-			prepared = temporary
-		}
+		prepared = temporary
+	}
+	if config.IsTemplateFile(source) {
 		content, err := os.ReadFile(prepared)
 		if err != nil {
 			return err
@@ -216,30 +185,8 @@ func (e *Engine) deployEntry(
 		if err := fsutil.AtomicWriteFile(target, rendered, desiredMode); err != nil {
 			return err
 		}
-	case "symlink":
-		if encrypted {
-			return fmt.Errorf("encrypted source %s does not support symlink mode; use copy or template", source)
-		}
-		linkTarget := source
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		temp, err := os.CreateTemp(filepath.Dir(target), ".dotkit-link-*")
-		if err != nil {
-			return err
-		}
-		tempName := temp.Name()
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		if err := os.Symlink(linkTarget, tempName); err != nil {
-			return err
-		}
-		if err := fsutil.ReplacePath(tempName, target); err != nil {
-			_ = os.Remove(tempName)
-			return err
-		}
-	default:
-		return fmt.Errorf("invalid deploy mode %q", mode)
+	} else if err := fsutil.AtomicCopyFile(prepared, target, desiredMode); err != nil {
+		return err
 	}
 	digest, err := fsutil.Digest(target)
 	if err != nil {
@@ -253,7 +200,6 @@ func (e *Engine) deployEntry(
 		Source:       source,
 		App:          operation.App,
 		Rule:         operation.Rule,
-		Mode:         mode,
 		Permissions:  operation.Permissions,
 		Encrypt:      encrypted,
 		SourceDigest: sourceDigest,
@@ -282,7 +228,11 @@ func (e *Engine) prepareReplacement(target, currentDigest string) (string, error
 		return "", nil
 	}
 	record := e.State.Data.Files[target]
-	if record != nil && currentDigest != "" && record.Digest == currentDigest {
+	info, err := os.Lstat(target)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().IsRegular() && record != nil && currentDigest != "" && record.Digest == currentDigest {
 		return "", nil
 	}
 	if !e.Config.Config.Overwrite {

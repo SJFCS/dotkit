@@ -23,7 +23,7 @@ flowchart TB
         Planner["internal/planner<br/>Operation 模型 · 分组 · 计划渲染"]
         Config["internal/config<br/>Schema · 加载校验 · 路径解析<br/>YAML 编辑 · 加密规则"]
         Selector["internal/selector<br/>平台 · 主机 · 依赖筛选"]
-        Deploy["internal/deploy<br/>symlink · copy · template<br/>备份 · 权限 · 同步检测"]
+        Deploy["internal/deploy<br/>普通文件 · .tmpl 模板<br/>备份 · 权限 · 同步检测"]
         Crypto["internal/crypto<br/>加解密 · 文件头校验<br/>检查点恢复"]
         Packages["internal/packages<br/>安装检测 · 包管理器适配"]
         Hooks["internal/hooks<br/>Hook 命令准备与执行"]
@@ -90,8 +90,8 @@ flowchart TB
 | `internal/planner`  | 定义 `Operation`、稳定 ID、分组规则和彩色树状计划输出。                                                  |
 | `internal/config`   | 解析和校验 YAML，解析仓库路径与目标路径，维护配置及加密规则。                                            |
 | `internal/selector` | 按本机事实匹配主机，按平台和依赖选择应用。                                                               |
-| `internal/deploy`   | 执行三种部署模式，保留权限，处理备份、模板渲染、加密复制和同步判断。                                     |
-| `internal/crypto`   | 基于配置文件头识别密文，调用外部加解密适配器，并通过检查点保证替换可恢复。                               |
+| `internal/deploy`   | 物化普通文件，按 `.tmpl` 后缀渲染模板，保留权限，处理备份、加密复制和同步判断。                           |
+| `internal/crypto`   | 基于配置文件头识别密文，管理会话环境注入，调用外部加解密适配器，并通过检查点保证替换可恢复。             |
 | `internal/packages` | 生成包管理器命令，复用 `commands.installed` 检测安装状态。                                               |
 | `internal/hooks`    | 展开命令模板、解析相对可执行文件并管理 Hook 子进程。                                                     |
 | `internal/state`    | 作为状态数据源，持久化文件/包/Hook 记录、所有权、备份与加密检查点，并提供运行锁。                        |
@@ -103,9 +103,9 @@ flowchart TB
 | 流程              | 主链路                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `init`            | `cli` -> `tui` 或命令行参数 -> 本地初始化或 Git clone -> 写入仓库配置、主机声明与 age 脚本 -> 保存全局 `workdir` 和本机 host。 |
-| `apply`           | 加载配置并选择应用 -> TUI 检测或直接构建计划 -> 获取锁并恢复检查点 -> 按应用执行 Hook、软件包和配置 -> 持久化状态。            |
+| `apply`           | 加载配置并选择应用 -> TUI 检测或直接构建计划 -> 需要时授权一次加密会话 -> 获取锁并恢复检查点 -> 按应用执行 Hook、软件包和配置 -> 持久化状态。 |
 | `unapply`         | 根据选择器生成撤销计划 -> 恢复或移除已部署配置 -> 卸载或释放软件包 -> 执行卸载 Hook -> 更新状态。                              |
-| `encrypt/decrypt` | 确定目标文件或扫描已登记的加密规则 -> 写入临时文件 -> 调用适配器并校验文件头 -> 检查点保护下替换原文件。                       |
+| `encrypt/decrypt` | 确定目标文件或扫描已登记的加密规则 -> 需要时授权加密会话 -> 写入临时文件 -> 调用适配器并校验文件头 -> 检查点保护下替换原文件。 |
 
 ## 设计边界
 

@@ -186,7 +186,6 @@ func ruleNode(rule ConfigRule) *yaml.Node {
 		permissions.Style = yaml.DoubleQuotedStyle
 		appendMapping(node, "permissions", permissions)
 	}
-	appendMapping(node, "mode", scalarNode(rule.Mode))
 	targets := &yaml.Node{Kind: yaml.MappingNode}
 	keys := make([]string, 0, len(rule.Targets))
 	for key := range rule.Targets {

@@ -15,15 +15,17 @@ type configInspection struct {
 }
 
 type applyInspections struct {
-	mu       sync.RWMutex
-	packages map[string]packageInspection
-	configs  map[string]configInspection
+	mu            sync.RWMutex
+	packages      map[string]packageInspection
+	configs       map[string]configInspection
+	cryptoPending map[string]bool
 }
 
 func newApplyInspections() *applyInspections {
 	return &applyInspections{
-		packages: make(map[string]packageInspection),
-		configs:  make(map[string]configInspection),
+		packages:      make(map[string]packageInspection),
+		configs:       make(map[string]configInspection),
+		cryptoPending: make(map[string]bool),
 	}
 }
 
@@ -36,6 +38,9 @@ func (i *applyInspections) recordPackage(
 		return
 	}
 	i.mu.Lock()
+	if i.packages == nil {
+		i.packages = make(map[string]packageInspection)
+	}
 	i.packages[key] = packageInspection{installed: installed}
 	i.mu.Unlock()
 }
@@ -49,8 +54,36 @@ func (i *applyInspections) recordConfig(
 		return
 	}
 	i.mu.Lock()
+	if i.configs == nil {
+		i.configs = make(map[string]configInspection)
+	}
 	i.configs[ruleID] = configInspection{satisfied: satisfied}
 	i.mu.Unlock()
+}
+
+func (i *applyInspections) markConfigNeedsCrypto(ruleID string) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	if i.cryptoPending == nil {
+		i.cryptoPending = make(map[string]bool)
+	}
+	i.cryptoPending[ruleID] = true
+	i.mu.Unlock()
+}
+
+func (i *applyInspections) cryptoPendingRules() []string {
+	if i == nil {
+		return nil
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	rules := make([]string, 0, len(i.cryptoPending))
+	for rule := range i.cryptoPending {
+		rules = append(rules, rule)
+	}
+	return rules
 }
 
 func (i *applyInspections) packageState(

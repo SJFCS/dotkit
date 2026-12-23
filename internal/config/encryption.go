@@ -17,13 +17,6 @@ type EncryptionFile struct {
 	Applications []string
 }
 
-func EffectiveRuleMode(cfg *Config, rule ConfigRule) string {
-	if rule.Mode != "" {
-		return rule.Mode
-	}
-	return cfg.DefaultMode()
-}
-
 func RuleExcludes(rule ConfigRule, relative string) bool {
 	target := filepath.Clean(filepath.FromSlash(relative))
 	for _, raw := range rule.Exclude {
@@ -59,15 +52,6 @@ func RegisteredEncryptionFiles(cfg *Config) ([]EncryptionFile, error) {
 		for _, rule := range app.Config {
 			if !rule.Encrypt {
 				continue
-			}
-			mode := EffectiveRuleMode(cfg, rule)
-			if mode != "copy" && mode != "template" {
-				return nil, fmt.Errorf(
-					"application %q encrypted source %s uses unsupported mode %q; use copy or template",
-					app.Name,
-					rule.Source,
-					mode,
-				)
 			}
 			source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
 			info, err := os.Lstat(source)
@@ -266,7 +250,6 @@ func ensureEncryptionInDocument(
 			if err := node.Decode(&rule); err != nil {
 				return nil, err
 			}
-			rule = normalizeRule(rule)
 			source := filepath.Clean(cfg.ResolveSourcePath(rule.Source))
 			if source == absolute {
 				exact = append(exact, candidate{rule: rule, node: node, source: source})
@@ -312,19 +295,15 @@ func ensureEncryptionInDocument(
 				)
 			}
 			parent := directories[0]
-			childMode := EffectiveRuleMode(cfg, parent.rule)
-			if childMode != "copy" && childMode != "template" {
-				childMode = "copy"
-			}
 			targets := make(map[string]string, len(parent.rule.Targets))
+			deployedRelative := DeployedRelativePath(parent.rel)
 			for platform, target := range parent.rule.Targets {
-				targets[platform] = joinDeclaredTarget(target, parent.rel)
+				targets[platform] = joinDeclaredTarget(target, deployedRelative)
 			}
 			child := ConfigRule{
 				Source:      rootRelative,
 				Encrypt:     true,
 				Permissions: parent.rule.Permissions,
-				Mode:        childMode,
 				Targets:     targets,
 			}
 			configValue.Content = append(configValue.Content, ruleNode(child))
@@ -337,15 +316,10 @@ func ensureEncryptionInDocument(
 	return changed, nil
 }
 
-func setRuleEncrypted(cfg *Config, node *yaml.Node, rule ConfigRule) bool {
+func setRuleEncrypted(_ *Config, node *yaml.Node, rule ConfigRule) bool {
 	changed := false
 	if !rule.Encrypt {
 		setMappingValue(node, "encrypt", scalarBoolNode(true))
-		changed = true
-	}
-	mode := EffectiveRuleMode(cfg, rule)
-	if mode != "copy" && mode != "template" {
-		setMappingValue(node, "mode", scalarNode("copy"))
 		changed = true
 	}
 	return changed

@@ -21,14 +21,14 @@ func TestDashboardStartsCollapsedAndUsesDeclarationOrder(t *testing.T) {
 			Items: []PlanItem{
 				{Kind: ItemPackage, Name: "neovim", Manager: "brew", Check: readyCheck()},
 				{Kind: ItemPackage, Name: "fd", Manager: "brew", Check: pendingCheck()},
-				{Kind: ItemConfig, Name: "~/.config/nvim", Mode: "symlink", Check: pendingCheck()},
-				{Kind: ItemConfig, Name: "~/.config/nvim/init.lua", Mode: "copy", Encrypted: true, Check: pendingCheck()},
+				{Kind: ItemConfig, Name: "~/.config/nvim", Check: pendingCheck()},
+				{Kind: ItemConfig, Name: "~/.config/nvim/init.lua", Template: true, Encrypted: true, Check: pendingCheck()},
 			},
 		},
 		{
 			Name: "zsh",
 			Items: []PlanItem{
-				{Kind: ItemConfig, Name: "~/.zshrc", Mode: "copy", Check: pendingCheck()},
+				{Kind: ItemConfig, Name: "~/.zshrc", Check: pendingCheck()},
 			},
 		},
 	}
@@ -72,8 +72,45 @@ func TestDashboardStartsCollapsedAndUsesDeclarationOrder(t *testing.T) {
 	}
 
 	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
-	if got := len(model.buildRows()); got != 7 {
-		t.Fatalf("space expanded rows = %d, want 7", got)
+	if got := len(model.buildRows()); got != 6 || model.expandedApps[1] {
+		t.Fatalf("space expanded unrelated apps: rows=%d expanded=%v", got, model.expandedApps)
+	}
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	if got := len(model.buildRows()); got != 2 {
+		t.Fatalf("second space did not collapse nvim: rows=%d", got)
+	}
+
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	model.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	if got := len(model.buildRows()); got != 2 || model.cursor != 0 {
+		t.Fatalf("space on child did not collapse and focus nvim: rows=%d cursor=%d", got, model.cursor)
+	}
+
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	model.moveSelection(5)
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	if got := len(model.buildRows()); got != 7 || !model.expandedApps[0] {
+		t.Fatalf("space on zsh changed nvim: rows=%d expanded=%v", got, model.expandedApps)
+	}
+	model.handleKey(tea.KeyMsg{Type: tea.KeySpace})
+	if got := len(model.buildRows()); got != 6 || !model.expandedApps[0] || model.expandedApps[1] {
+		t.Fatalf("second space on zsh did not collapse only zsh: rows=%d expanded=%v", got, model.expandedApps)
+	}
+}
+
+func TestConfigMetadataLabelsFileTypes(t *testing.T) {
+	if got := (PlanItem{Kind: ItemConfig}).metaLabel(); got != "file" {
+		t.Fatalf("regular config type = %q, want file", got)
+	}
+	if got := (PlanItem{Kind: ItemConfig, Template: true}).metaLabel(); got != "template" {
+		t.Fatalf("template config type = %q, want template", got)
+	}
+	if got := (PlanItem{Kind: ItemConfig, Encrypted: true}).metaLabel(); got != "encrypt" {
+		t.Fatalf("encrypted config type = %q, want encrypt", got)
+	}
+	if got := (PlanItem{Kind: ItemConfig, Template: true, Encrypted: true}).metaLabel(); got != "encrypt" {
+		t.Fatalf("encrypted template config type = %q, want encrypt", got)
 	}
 }
 
@@ -83,7 +120,7 @@ func TestDashboardRendersHooksInsideExpandedApp(t *testing.T) {
 		Items: []PlanItem{
 			{Kind: ItemHook, Name: "pre_install", Command: "echo pre"},
 			{Kind: ItemPackage, Name: "neovim", Manager: "brew", Check: readyCheck()},
-			{Kind: ItemConfig, Target: "~/.config/nvim", Mode: "symlink", Check: readyCheck()},
+			{Kind: ItemConfig, Target: "~/.config/nvim", Check: readyCheck()},
 		},
 	}}
 	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, apps, nil)
@@ -119,6 +156,9 @@ func TestDashboardRendersHooksInsideExpandedApp(t *testing.T) {
 			t.Fatalf("hook detail does not contain %q:\n%s", want, view)
 		}
 	}
+	if !strings.Contains(view, "Command  echo pre") {
+		t.Fatalf("hook command is not compactly aligned:\n%s", view)
+	}
 }
 
 func TestDashboardUsesRecordedHookStateAsInitialStatus(t *testing.T) {
@@ -145,8 +185,8 @@ func TestDashboardChecksUpdateCountsAndGateExecution(t *testing.T) {
 		Items: []PlanItem{
 			{Kind: ItemPackage, Name: "neovim", Manager: "brew", Check: readyCheck()},
 			{Kind: ItemPackage, Name: "fd", Manager: "brew", Check: pendingCheck()},
-			{Kind: ItemConfig, Name: "~/.config/nvim", Mode: "symlink", Check: readyCheck()},
-			{Kind: ItemConfig, Name: "~/.config/nvim/init.lua", Mode: "copy", Encrypted: true, Check: pendingCheck()},
+			{Kind: ItemConfig, Name: "~/.config/nvim", Check: readyCheck()},
+			{Kind: ItemConfig, Name: "~/.config/nvim/init.lua", Template: true, Encrypted: true, Check: pendingCheck()},
 		},
 	}}
 	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, apps, func(
@@ -179,7 +219,7 @@ func TestDashboardChecksUpdateCountsAndGateExecution(t *testing.T) {
 	if !model.checksDone {
 		t.Fatal("dashboard did not mark checks done after the final result")
 	}
-	model.expandAll()
+	expandAllForTest(model)
 	view = ansi.Strip(model.View())
 	for _, want := range []string{
 		"Packages 1/2",
@@ -249,18 +289,24 @@ func TestDashboardPreviewFinishesAfterDetection(t *testing.T) {
 	}
 }
 
-func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
+func TestDashboardRendersAlignedColumnsAndFileTypes(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 	initPath := filepath.Join(home, ".config", "nvim", "init.lua")
+	plainPath := filepath.Join(home, ".config", "example", "settings.conf")
+	tokenPath := filepath.Join(home, ".config", "example", "token")
+	secretTemplatePath := filepath.Join(home, ".config", "example", "secret.tmpl")
 	displayRoot := "~" + string(filepath.Separator) + filepath.Join(".config", "nvim")
 	displayInit := filepath.Join(displayRoot, "init.lua")
 	apps := []PlanApp{{
 		Name: "nvim",
 		Items: []PlanItem{
 			{Kind: ItemPackage, Name: "neovim", Manager: "brew", Check: readyCheck()},
-			{Kind: ItemConfig, Target: filepath.Join(home, ".config", "nvim"), Mode: "symlink", Check: readyCheck()},
-			{Kind: ItemConfig, Target: initPath, Mode: "copy", Encrypted: true, Check: pendingCheck()},
+			{Kind: ItemConfig, Target: filepath.Join(home, ".config", "nvim"), Check: readyCheck()},
+			{Kind: ItemConfig, Target: initPath, Template: true, Check: pendingCheck()},
+			{Kind: ItemConfig, Target: plainPath, Check: readyCheck()},
+			{Kind: ItemConfig, Target: tokenPath, Encrypted: true, Check: pendingCheck()},
+			{Kind: ItemConfig, Target: secretTemplatePath, Template: true, Encrypted: true, Check: pendingCheck()},
 		},
 	}}
 	model := newDashboardModel(DashboardOptions{}, apps, nil)
@@ -270,13 +316,17 @@ func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
 	model.Update(itemCheckDoneMsg{item: 0, result: CheckResult{State: CheckReady}})
 	model.Update(itemCheckDoneMsg{item: 1, result: CheckResult{State: CheckReady}})
 	model.Update(itemCheckDoneMsg{item: 2, result: CheckResult{State: CheckPending}})
-	model.expandAll()
+	model.Update(itemCheckDoneMsg{item: 3, result: CheckResult{State: CheckReady}})
+	model.Update(itemCheckDoneMsg{item: 4, result: CheckResult{State: CheckPending}})
+	model.Update(itemCheckDoneMsg{item: 5, result: CheckResult{State: CheckPending}})
+	expandAllForTest(model)
 
 	view := ansi.Strip(model.View())
 	for _, want := range []string{
 		displayInit,
-		"copy",
-		dashboardLockGlyph,
+		"file",
+		"template",
+		"encrypt",
 		"○ Pending",
 		"neovim",
 		"brew",
@@ -289,24 +339,56 @@ func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
 	if strings.Contains(view, "brew:neovim") {
 		t.Fatalf("manager was rendered as a package prefix:\n%s", view)
 	}
-	if count := strings.Count(view, dashboardLockGlyph); count != 1 {
-		t.Fatalf("encrypted lock count = %d, want 1:\n%s", count, view)
+	if strings.Contains(view, "\uf15c") || strings.Contains(view, "\uf13e") {
+		t.Fatalf("config types still use glyphs:\n%s", view)
 	}
 
 	packageLine := lineContaining(view, "neovim")
 	if !orderedIndexes(packageLine, "neovim", "brew", "Installed") {
 		t.Fatalf("package columns are not ordered name/manager/state: %q", packageLine)
 	}
-	configLine := lineContaining(view, "init.lua")
-	if !orderedIndexes(configLine, "init.lua", "copy", dashboardLockGlyph, "Pending") {
-		t.Fatalf("config columns are not ordered path/mode/encrypted/state: %q", configLine)
+	templateLine := lineContaining(view, "init.lua")
+	if !orderedIndexes(templateLine, "init.lua", "template", "Pending") {
+		t.Fatalf("template row columns are not ordered: %q", templateLine)
 	}
-	if strings.Contains(configLine, "copy "+dashboardLockGlyph) {
-		t.Fatalf("encryption lock is still attached to the mode cell: %q", configLine)
+	plainLine := lineContaining(view, "settings.conf")
+	if !orderedIndexes(plainLine, "settings.conf", "file", "Synced") {
+		t.Fatalf("file row columns are not ordered: %q", plainLine)
+	}
+	encryptLine := lineContaining(view, "token")
+	if !orderedIndexes(encryptLine, "token", "encrypt", "Pending") {
+		t.Fatalf("encrypted row columns are not ordered: %q", encryptLine)
+	}
+	encryptedTemplateLine := lineContaining(view, "secret.tmpl")
+	if !orderedIndexes(encryptedTemplateLine, "secret.tmpl", "encrypt", "Pending") {
+		t.Fatalf("encrypted template row columns are not ordered: %q", encryptedTemplateLine)
+	}
+
+	rows := []struct {
+		line  string
+		kind  string
+		state string
+	}{
+		{line: packageLine, kind: "brew", state: "Installed"},
+		{line: templateLine, kind: "template", state: "Pending"},
+		{line: plainLine, kind: "file", state: "Synced"},
+		{line: encryptLine, kind: "encrypt", state: "Pending"},
+		{line: encryptedTemplateLine, kind: "encrypt", state: "Pending"},
+	}
+	for _, row := range rows {
+		if row.line == "" {
+			t.Fatal("missing rendered row")
+		}
+		if got := columnOf(row.line, row.kind); got != columnOf(rows[0].line, rows[0].kind) {
+			t.Fatalf("type column is not aligned for %q at %d", row.line, got)
+		}
+		if got := columnOf(row.line, row.state); got != columnOf(rows[0].line, rows[0].state) {
+			t.Fatalf("state column is not aligned for %q at %d", row.line, got)
+		}
 	}
 }
 
-func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
+func TestDashboardDetailOrdersEncryptionPermissionsAndPaths(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 	source := filepath.Join(home, "repo", ".configs", "nvim")
@@ -317,7 +399,7 @@ func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
 		Items: []PlanItem{{
 			Kind:           ItemConfig,
 			Target:         target,
-			Mode:           "copy",
+			Template:       true,
 			Encrypted:      true,
 			EncryptedFiles: []string{"init.lua", "secrets/token"},
 			Source:         ".configs/nvim",
@@ -331,16 +413,14 @@ func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
 	model.width = 300
 	model.height = 60
 	model.recalcLayout()
-	model.expandAll()
+	expandAllForTest(model)
 	model.handleKey(tea.KeyMsg{Type: tea.KeyDown})
 
 	view := ansi.Strip(model.View())
 	for _, want := range []string{
 		"Config · " + displayTarget,
-		".configs/nvim",
 		source,
 		target,
-		"init.lua, secrets/token",
 		"cache, tmp",
 		"0640",
 		"Encrypted",
@@ -349,16 +429,151 @@ func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
 			t.Fatalf("detail view does not contain %q:\n%s", want, view)
 		}
 	}
-	modeLine := lineContaining(view, "Mode")
-	if !strings.Contains(modeLine, "copy") || strings.Contains(modeLine, dashboardLockGlyph) {
-		t.Fatalf("mode detail should not contain the encryption lock: %q", modeLine)
+	if !strings.Contains(view, "Source  "+source) || strings.Contains(view, "Source path") {
+		t.Fatalf("detail view did not merge source paths:\n%s", view)
+	}
+	if strings.Contains(view, "Encrypted files") {
+		t.Fatalf("detail view should not list encrypted files as a separate field:\n%s", view)
+	}
+	ordered := []string{
+		"Template  ",
+		"Encrypted  ",
+		"Permissions  ",
+		"Excludes  ",
+		"Note  ",
+		"Source  ",
+		"Target  ",
+	}
+	previous := -1
+	for _, label := range ordered {
+		index := strings.Index(view, label)
+		if index < 0 || index <= previous {
+			t.Fatalf("detail fields are not ordered %v:\n%s", ordered, view)
+		}
+		previous = index
+	}
+	templateLine := lineContaining(view, "Template")
+	if !strings.Contains(templateLine, "Yes") {
+		t.Fatalf("template detail is missing: %q", templateLine)
 	}
 	encryptedLine := lineContaining(view, "Encrypted")
-	if !strings.Contains(encryptedLine, "Yes") || strings.Contains(encryptedLine, dashboardLockGlyph) {
-		t.Fatalf("encrypted detail should show text without the task lock marker: %q", encryptedLine)
+	if !strings.Contains(encryptedLine, "Yes") {
+		t.Fatalf("encrypted detail is missing: %q", encryptedLine)
 	}
-	if count := strings.Count(view, dashboardLockGlyph); count != 1 {
-		t.Fatalf("encryption lock should only appear in the task row, count = %d:\n%s", count, view)
+}
+
+func TestDashboardDetailScrollbarTracksViewportOffset(t *testing.T) {
+	target := "/Users/admin/.config/example/config"
+	source := "/Users/admin/.dotfile/.configs/example/config"
+	model := newDashboardModel(DashboardOptions{}, []PlanApp{{
+		Name: "example",
+		Items: []PlanItem{{
+			Kind:           ItemConfig,
+			Target:         target,
+			SourcePath:     source,
+			Encrypted:      true,
+			EncryptedFiles: []string{"secrets/one", "secrets/two", "secrets/three", "secrets/four"},
+			Permissions:    "0640",
+			Note:           "A long detail value that needs more lines than the panel can show.",
+		}},
+	}}, nil)
+	model.width = 56
+	model.height = 18
+	model.recalcLayout()
+	model.handleKey(tea.KeyMsg{Type: tea.KeyRight})
+	model.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	if model.viewport.TotalLineCount() <= model.detailBody {
+		t.Fatalf("detail content does not overflow: lines=%d body=%d", model.viewport.TotalLineCount(), model.detailBody)
+	}
+
+	view := ansi.Strip(model.View())
+	if !strings.Contains(view, dashboardScrollThumb) {
+		t.Fatalf("detail view does not show a scrollbar thumb:\n%s", view)
+	}
+	if !strings.Contains(view, "● Apps") || !strings.Contains(view, "○ Details") {
+		t.Fatalf("initial active pane is not visible:\n%s", view)
+	}
+	barText := func() []string {
+		result := make([]string, 0, model.detailBody)
+		for _, line := range model.detailScrollbar() {
+			result = append(result, ansi.Strip(line))
+		}
+		return result
+	}
+	before := barText()
+	cursor := model.cursor
+	model.handleKey(tea.KeyMsg{Type: tea.KeyTab})
+	if model.activePane != paneDetails {
+		t.Fatal("Tab did not activate Details")
+	}
+	focusedView := ansi.Strip(model.View())
+	if !strings.Contains(focusedView, "○ Apps") || !strings.Contains(focusedView, "● Details") {
+		t.Fatalf("active Details pane is not visible:\n%s", focusedView)
+	}
+	model.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	if model.viewport.YOffset == 0 || model.cursor != cursor {
+		t.Fatalf("Down did not scroll only Details: offset=%d cursor=%d", model.viewport.YOffset, model.cursor)
+	}
+	model.handleKey(tea.KeyMsg{Type: tea.KeyPgDown})
+	after := barText()
+	if reflect.DeepEqual(before, after) {
+		t.Fatalf("scrollbar did not track the viewport offset: %v", after)
+	}
+
+	model.viewport.GotoTop()
+	model.Update(tea.MouseMsg{
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonWheelDown,
+	})
+	if model.viewport.YOffset == 0 {
+		t.Fatal("mouse wheel did not scroll detail content")
+	}
+	model.Update(tea.MouseMsg{
+		X:      4,
+		Y:      3,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	if model.activePane != paneList {
+		t.Fatal("clicking Apps did not activate the list")
+	}
+	model.Update(tea.MouseMsg{
+		X:      4,
+		Y:      2 + model.listHeight + 1,
+		Action: tea.MouseActionPress,
+		Button: tea.MouseButtonLeft,
+	})
+	if model.activePane != paneDetails {
+		t.Fatal("clicking Details did not activate the detail pane")
+	}
+	model.handleKey(tea.KeyMsg{Type: tea.KeyTab})
+	model.handleKey(tea.KeyMsg{Type: tea.KeyUp})
+	if model.activePane != paneList || model.cursor != cursor-1 {
+		t.Fatalf("Up after Tab did not activate and move the list: pane=%v cursor=%d", model.activePane, model.cursor)
+	}
+}
+
+func TestDashboardKeepsNativeMouseToggleAsFallback(t *testing.T) {
+	model := newDashboardModel(DashboardOptions{}, []PlanApp{{
+		Name:  "example",
+		Items: []PlanItem{{Kind: ItemPackage, Name: "example", Manager: "brew"}},
+	}}, nil)
+	if !model.mouseEnabled {
+		t.Fatal("dashboard did not start with mouse capture enabled")
+	}
+	for _, hint := range model.footerHints() {
+		if hint.Key == "v" {
+			t.Fatalf("footer still requires v for text selection: %#v", model.footerHints())
+		}
+	}
+
+	_, release := model.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")})
+	if model.mouseEnabled || release == nil {
+		t.Fatal("v did not release mouse capture for native text selection")
+	}
+	_, capture := model.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("v")})
+	if !model.mouseEnabled || capture == nil {
+		t.Fatal("second v did not restore mouse capture")
 	}
 }
 
@@ -406,7 +621,7 @@ func TestDashboardShowsCheckFailure(t *testing.T) {
 		item:   0,
 		result: CheckResult{Err: errors.New("installed command exited with code 2")},
 	})
-	model.expandAll()
+	expandAllForTest(model)
 	model.handleKey(tea.KeyMsg{Type: tea.KeyDown})
 
 	view := ansi.Strip(model.View())
@@ -430,7 +645,7 @@ func TestDashboardFooterKeepsPrimaryActionsAtEightyColumns(t *testing.T) {
 	model.recalcLayout()
 	lines := strings.Split(ansi.Strip(model.View()), "\n")
 	footer := lines[len(lines)-1]
-	for _, want := range []string{"PgDn", "Details", "enter", "Run", "esc/q", "Cancel"} {
+	for _, want := range []string{"tab", "Details", "enter", "Run", "esc/q", "Cancel"} {
 		if !strings.Contains(footer, want) {
 			t.Fatalf("80-column footer lost %q: %q", want, footer)
 		}
@@ -492,6 +707,21 @@ func orderedIndexes(text string, values ...string) bool {
 		previous = index
 	}
 	return true
+}
+
+func columnOf(line, value string) int {
+	index := strings.Index(line, value)
+	if index < 0 {
+		return -1
+	}
+	return ansi.StringWidth(line[:index])
+}
+
+func expandAllForTest(model *dashboardModel) {
+	for appIndex := range model.apps {
+		model.expandedApps[appIndex] = true
+	}
+	model.refreshDetailContent()
 }
 
 func rowLabels(model *dashboardModel) []string {

@@ -69,10 +69,15 @@ func (a *App) commandEncryptDecrypt(action string, options encryptionOptions, in
 		return nil
 	}
 	ctx := a.context()
+	sessionEnv, _, err := a.acquireEncryptionSession(ctx, cfg, nil, -1)
+	if err != nil {
+		return err
+	}
 	return a.runLockedState(ctx, cfg, lockedStateOptions{
 		recoverConfig: true,
 		stdout:        a.Stdout,
 		stderr:        a.Stderr,
+		sessionEnv:    sessionEnv,
 	}, func(_ *state.Store, crypt *crypto.Manager) error {
 		for _, target := range selected {
 			if err := ctx.Err(); err != nil {

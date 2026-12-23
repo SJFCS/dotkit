@@ -9,13 +9,13 @@ import (
 	"dotkit/internal/planner"
 )
 
-func TestIsSatisfiedSymlinkDirectory(t *testing.T) {
+func TestIsSatisfiedRegularDirectory(t *testing.T) {
 	fixture := newFixture(t)
 	sourceRoot := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "themes")
 	writeFile(t, filepath.Join(sourceRoot, "omniwm-dark"), "dark", 0o644)
 	writeFile(t, filepath.Join(sourceRoot, "nested", "omniwm-light"), "light", 0o640)
 	targetRoot := filepath.Join(fixture.root, "themes")
-	operation := fixture.operation("app", ".configs/app/themes", targetRoot, "symlink", false, "")
+	operation := fixture.operation("app", ".configs/app/themes", targetRoot, false, "")
 
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)
@@ -25,7 +25,7 @@ func TestIsSatisfiedSymlinkDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !satisfied {
-		t.Fatal("freshly deployed symlink directory is not satisfied")
+		t.Fatal("freshly deployed directory is not satisfied")
 	}
 
 	writeFile(t, filepath.Join(targetRoot, "unmanaged"), "keep", 0o644)
@@ -46,7 +46,7 @@ func TestIsSatisfiedSymlinkDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if satisfied {
-		t.Fatal("replaced symlink is still reported as satisfied")
+		t.Fatal("replaced file is still reported as satisfied")
 	}
 }
 
@@ -55,7 +55,7 @@ func TestIsSatisfiedCopyTracksContentAndMode(t *testing.T) {
 	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "config")
 	writeFile(t, source, "one", 0o644)
 	target := filepath.Join(fixture.root, "config")
-	operation := fixture.operation("app", ".configs/app/config", target, "copy", false, "")
+	operation := fixture.operation("app", ".configs/app/config", target, false, "")
 
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)
@@ -81,10 +81,10 @@ func TestIsSatisfiedTemplateTracksMetadata(t *testing.T) {
   metadata:
     value: hello
 `)
-	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "rendered")
+	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "rendered.tmpl")
 	writeFile(t, source, "{{ .Metadata.value }}", 0o644)
 	target := filepath.Join(fixture.root, "rendered")
-	operation := fixture.operation("app", ".configs/app/rendered", target, "template", false, "")
+	operation := fixture.operation("app", ".configs/app/rendered.tmpl", target, false, "")
 
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)
@@ -104,13 +104,54 @@ func TestIsSatisfiedTemplateTracksMetadata(t *testing.T) {
 	assertSatisfied(t, fixture, operation, true)
 }
 
+func TestIsSatisfiedEncryptedTemplateTracksRenderedContent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs encryption helper script")
+	}
+	fixture := newFixture(t)
+	writeAppYAML(t, fixture.cfg, "app", `- name: app
+  metadata:
+    value: hello
+`)
+	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "rendered.tmpl")
+	writeFile(t, source, "CIPHER:\n{{ .Metadata.value }}", 0o640)
+	target := filepath.Join(fixture.root, "rendered")
+	operation := fixture.operation("app", ".configs/app/rendered.tmpl", target, true, "")
+
+	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := InspectSatisfaction(
+		context.Background(),
+		fixture.cfg,
+		fixture.store,
+		operation,
+		fixture.engine.Facts,
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending.Satisfied || !pending.NeedsDecryption {
+		t.Fatalf("satisfaction without session = %#v, want pending decryption", pending)
+	}
+	assertContent(t, target, "hello")
+	assertSatisfied(t, fixture, operation, true)
+
+	writeAppYAML(t, fixture.cfg, "app", `- name: app
+  metadata:
+    value: world
+`)
+	assertSatisfied(t, fixture, operation, false)
+}
+
 func TestIsSatisfiedDirectoryHonorsExcludes(t *testing.T) {
 	fixture := newFixture(t)
 	sourceRoot := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "themes")
 	writeFile(t, filepath.Join(sourceRoot, "public"), "public", 0o644)
 	writeFile(t, filepath.Join(sourceRoot, "secret"), "secret", 0o600)
 	targetRoot := filepath.Join(fixture.root, "themes")
-	operation := fixture.operation("app", ".configs/app/themes", targetRoot, "copy", false, "")
+	operation := fixture.operation("app", ".configs/app/themes", targetRoot, false, "")
 	operation.Excludes = []string{"secret"}
 
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
@@ -132,7 +173,7 @@ func TestIsSatisfiedEncryptedCopyTracksSourceAndTarget(t *testing.T) {
 	source := filepath.Join(fixture.cfg.DotfileDir(), ".configs", "app", "secret")
 	writeFile(t, source, "CIPHER:\nsecret", 0o751)
 	target := filepath.Join(fixture.root, "secret")
-	operation := fixture.operation("app", ".configs/app/secret", target, "copy", true, "")
+	operation := fixture.operation("app", ".configs/app/secret", target, true, "")
 
 	if err := fixture.engine.DeployRule(context.Background(), operation); err != nil {
 		t.Fatal(err)

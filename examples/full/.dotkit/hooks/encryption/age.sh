@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export BW_SESSION="$(bw unlock --raw)"
-
 usage() {
 	echo "usage: $0 encrypt|decrypt /absolute/path/to/file" >&2
 	exit 2

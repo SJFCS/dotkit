@@ -22,14 +22,12 @@
       exclude:
         - generated.conf.tmpl
         - secrets/token
-      mode: symlink
       targets:
         windows: "${LOCALAPPDATA}/example"
         darwin: "~/Library/Application Support/example"
         linux: "~/.config/example"
     - source: .configs/example/secrets/token
       encrypt: true
-      mode: copy
       permissions: "0600"
       targets:
         windows: "${LOCALAPPDATA}/example/secrets/token"
@@ -37,7 +35,6 @@
         linux: "~/.config/example/secrets/token"
     - source: .configs/example/generated.conf.tmpl
       encrypt: false
-      mode: template
       permissions: "0644"
       targets:
         windows: "${LOCALAPPDATA}/example/generated.conf"

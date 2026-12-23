@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -18,9 +19,15 @@ type satisfactionChecker struct {
 	cfg       *config.Config
 	store     *state.Store
 	operation planner.Operation
-	mode      string
 	fileMode  *os.FileMode
 	facts     map[string]string
+	crypt     *crypto.Manager
+	ctx       context.Context
+}
+
+type Satisfaction struct {
+	Satisfied       bool
+	NeedsDecryption bool
 }
 
 func IsSatisfied(
@@ -29,178 +36,174 @@ func IsSatisfied(
 	operation planner.Operation,
 	facts map[string]string,
 ) (bool, error) {
+	manager := &crypto.Manager{
+		Settings: cfg.Encryption,
+		Root:     cfg.Root,
+	}
+	satisfaction, err := InspectSatisfaction(
+		context.Background(),
+		cfg,
+		store,
+		operation,
+		facts,
+		manager,
+	)
+	return satisfaction.Satisfied, err
+}
+
+func InspectSatisfaction(
+	ctx context.Context,
+	cfg *config.Config,
+	store *state.Store,
+	operation planner.Operation,
+	facts map[string]string,
+	crypt *crypto.Manager,
+) (Satisfaction, error) {
 	if operation.Kind != planner.Deploy {
-		return false, nil
+		return Satisfaction{}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	source := cfg.ResolveSourcePath(operation.Source)
 	sourceInfo, err := os.Lstat(source)
 	if err != nil {
-		return false, err
-	}
-	mode := operation.Mode
-	if mode == "" {
-		mode = cfg.DefaultMode()
+		return Satisfaction{}, err
 	}
 	fileMode, err := config.ParsePermissions(operation.Permissions)
 	if err != nil {
-		return false, err
+		return Satisfaction{}, err
 	}
 	checker := &satisfactionChecker{
 		cfg:       cfg,
 		store:     store,
 		operation: operation,
-		mode:      mode,
 		fileMode:  fileMode,
 		facts:     facts,
+		crypt:     crypt,
+		ctx:       ctx,
 	}
 	target := cfg.ResolveTargetPath(operation.Target)
 	if sourceInfo.IsDir() {
 		return checker.directorySatisfied(source, target)
 	}
-	return checker.fileSatisfied(source, target, "")
+	return checker.fileSatisfied(source, target)
 }
 
-func (c *satisfactionChecker) directorySatisfied(sourceRoot, targetRoot string) (bool, error) {
+func (c *satisfactionChecker) directorySatisfied(
+	sourceRoot, targetRoot string,
+) (Satisfaction, error) {
 	rootInfo, err := os.Lstat(sourceRoot)
 	if err != nil {
-		return false, err
+		return Satisfaction{}, err
 	}
 	targetInfo, err := os.Lstat(targetRoot)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return false, nil
+			return Satisfaction{}, nil
 		}
-		return false, err
+		return Satisfaction{}, err
 	}
 	if !targetInfo.IsDir() || targetInfo.Mode().Perm() != rootInfo.Mode().Perm() {
-		return false, nil
+		return Satisfaction{}, nil
 	}
-	satisfied := true
-	err = filepath.WalkDir(sourceRoot, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == sourceRoot {
-			return nil
-		}
-		relative, err := filepath.Rel(sourceRoot, path)
-		if err != nil {
-			return err
-		}
-		if config.RuleExcludes(config.ConfigRule{Exclude: c.operation.Excludes}, relative) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			destination := filepath.Join(targetRoot, relative)
+	entries, err := planDirectoryEntries(sourceRoot, c.operation.Excludes)
+	if err != nil {
+		return Satisfaction{}, err
+	}
+	for _, entry := range entries {
+		destination := filepath.Join(targetRoot, entry.targetRelative)
+		if entry.directory {
 			destinationInfo, err := os.Lstat(destination)
 			if err != nil {
 				if os.IsNotExist(err) {
-					satisfied = false
-					return filepath.SkipDir
+					return Satisfaction{}, nil
 				}
-				return err
+				return Satisfaction{}, err
 			}
-			if !destinationInfo.IsDir() || destinationInfo.Mode().Perm() != info.Mode().Perm() {
-				satisfied = false
-				return filepath.SkipDir
+			if !destinationInfo.IsDir() || destinationInfo.Mode().Perm() != entry.info.Mode().Perm() {
+				return Satisfaction{}, nil
 			}
-			return nil
+			continue
 		}
-		if !info.Mode().IsRegular() {
-			satisfied = false
-			return filepath.SkipAll
-		}
-		destination := filepath.Join(targetRoot, relative)
-		fileSatisfied, err := c.fileSatisfied(path, destination, relative)
+		satisfaction, err := c.fileSatisfied(entry.source, destination)
 		if err != nil {
-			return err
+			return Satisfaction{}, err
 		}
-		if !fileSatisfied {
-			satisfied = false
-			return filepath.SkipAll
+		if !satisfaction.Satisfied || satisfaction.NeedsDecryption {
+			return satisfaction, nil
 		}
-		return nil
-	})
-	if err != nil {
-		return false, err
 	}
-	return satisfied, nil
+	return Satisfaction{Satisfied: true}, nil
 }
 
-func (c *satisfactionChecker) fileSatisfied(source, target, relative string) (bool, error) {
+func (c *satisfactionChecker) fileSatisfied(
+	source, target string,
+) (Satisfaction, error) {
 	record := c.store.Data.Files[target]
 	encrypted := false
 	if c.operation.EncryptionConfigured(source) {
 		var err error
 		encrypted, err = crypto.IsEncrypted(source, c.cfg.Encryption.Header())
 		if err != nil {
-			return false, err
+			return Satisfaction{}, err
 		}
 	}
 	if !c.recordMatches(record, source, encrypted) {
-		return false, nil
+		return Satisfaction{}, nil
 	}
 	sourceInfo, err := os.Stat(source)
 	if err != nil {
-		return false, err
+		return Satisfaction{}, err
 	}
 	if !sourceInfo.Mode().IsRegular() {
-		return false, nil
+		return Satisfaction{}, nil
 	}
 	desiredMode := sourceInfo.Mode().Perm()
-	if c.fileMode != nil && c.mode != "symlink" {
+	if c.fileMode != nil {
 		desiredMode = *c.fileMode
 	}
-	switch c.mode {
-	case "symlink":
-		if encrypted {
-			return false, nil
-		}
-		linkTarget := source
-		if record.SecretCopy != "" {
-			return false, nil
-		}
+	if config.IsTemplateFile(source) {
 		targetInfo, err := os.Lstat(target)
 		if err != nil {
 			if os.IsNotExist(err) {
-				return false, nil
+				return Satisfaction{}, nil
 			}
-			return false, err
+			return Satisfaction{}, err
 		}
-		if targetInfo.Mode()&os.ModeSymlink == 0 {
-			return false, nil
+		if !targetInfo.Mode().IsRegular() || targetInfo.Mode().Perm() != desiredMode {
+			return Satisfaction{}, nil
 		}
-		link, err := os.Readlink(target)
-		if err != nil {
-			return false, err
+		if encrypted && c.crypt == nil {
+			return Satisfaction{NeedsDecryption: true}, nil
 		}
-		return filepath.Clean(link) == filepath.Clean(linkTarget), nil
-	case "copy":
+		prepared := source
 		if encrypted {
-			sourceDigest, err := fsutil.Digest(source)
+			temporary, err := os.CreateTemp("", "dotkit-template-check-*")
 			if err != nil {
-				return false, err
+				return Satisfaction{}, err
 			}
-			if record.SourceDigest == "" || record.SourceDigest != sourceDigest {
-				return false, nil
+			path := temporary.Name()
+			if err := temporary.Close(); err != nil {
+				_ = os.Remove(path)
+				return Satisfaction{}, err
 			}
-			return targetMatchesRecord(record, target, desiredMode)
+			if err := os.Remove(path); err != nil {
+				return Satisfaction{}, err
+			}
+			defer os.Remove(path)
+			manager := *c.crypt
+			manager.State = nil
+			manager.Stdout = nil
+			manager.Stderr = nil
+			if err := manager.Decrypt(c.ctx, source, path); err != nil {
+				return Satisfaction{}, err
+			}
+			prepared = path
 		}
-		return regularFileMatches(source, target, desiredMode)
-	case "template":
-		if encrypted {
-			return false, nil
-		}
-		content, err := os.ReadFile(source)
+		content, err := os.ReadFile(prepared)
 		if err != nil {
-			return false, err
+			return Satisfaction{}, err
 		}
 		rendered, err := renderTemplate(
 			c.operation.App,
@@ -209,12 +212,24 @@ func (c *satisfactionChecker) fileSatisfied(source, target, relative string) (bo
 			c.facts,
 		)
 		if err != nil {
-			return false, nil
+			return Satisfaction{}, nil
 		}
-		return regularBytesMatch(rendered, target, desiredMode)
-	default:
-		return false, nil
+		matches, err := regularBytesMatch(rendered, target, desiredMode)
+		return Satisfaction{Satisfied: matches}, err
 	}
+	if encrypted {
+		sourceDigest, err := fsutil.Digest(source)
+		if err != nil {
+			return Satisfaction{}, err
+		}
+		if record.SourceDigest == "" || record.SourceDigest != sourceDigest {
+			return Satisfaction{}, nil
+		}
+		matches, err := targetMatchesRecord(record, target, desiredMode)
+		return Satisfaction{Satisfied: matches}, err
+	}
+	matches, err := regularFileMatches(source, target, desiredMode)
+	return Satisfaction{Satisfied: matches}, err
 }
 
 func (c *satisfactionChecker) recordMatches(record *state.FileRecord, source string, encrypted bool) bool {
@@ -224,7 +239,6 @@ func (c *satisfactionChecker) recordMatches(record *state.FileRecord, source str
 	if record.Source != source ||
 		record.App != c.operation.App ||
 		record.Rule != c.operation.Rule ||
-		record.Mode != c.mode ||
 		record.Permissions != c.operation.Permissions ||
 		record.Encrypt != encrypted {
 		return false

@@ -58,7 +58,6 @@ package_managers:
           - install
           - "$package"
 config:
-  default_mod: symlink
   backup_existing: true
   overwrite: true
   backup_suffix: ".dotkit.bak"

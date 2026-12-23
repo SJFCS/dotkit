@@ -21,8 +21,9 @@ import (
 var ErrCanceled = errors.New("operation canceled")
 
 const (
-	dashboardLockGlyph = "\uf13e"
-	dashboardCheckJobs = 4
+	dashboardScrollTrack = "│"
+	dashboardScrollThumb = "█"
+	dashboardCheckJobs   = 4
 )
 
 type ItemKind int
@@ -82,7 +83,7 @@ type PlanItem struct {
 	Kind           ItemKind
 	Name           string
 	Manager        string
-	Mode           string
+	Template       bool
 	Encrypted      bool
 	EncryptedFiles []string
 	Source         string
@@ -147,6 +148,13 @@ const (
 	dashboardPreview
 )
 
+type dashboardPane int
+
+const (
+	paneList dashboardPane = iota
+	paneDetails
+)
+
 type itemCheckDoneMsg struct {
 	item   int
 	result CheckResult
@@ -201,9 +209,17 @@ type dashboardModel struct {
 
 	cursor       int
 	expandedApps map[int]bool
+	activePane   dashboardPane
 	phase        dashboardPhase
 	result       DashboardResult
 	err          error
+
+	detailPlainLines []string
+	selection        *dashboardTextRange
+	mouseDrag        *dashboardMouseDrag
+	lastClick        dashboardMouseClick
+	clock            func() time.Time
+	copyText         func(string)
 
 	parentCtx        context.Context
 	checkCtx         context.Context
@@ -237,6 +253,7 @@ type dashboardModel struct {
 	canceling      bool
 	interrupted    bool
 	interactiveRun bool
+	mouseEnabled   bool
 }
 
 type dashboardAPI struct {
@@ -288,11 +305,14 @@ func RunDashboard(
 	if options.Output == nil {
 		options.Output = os.Stdout
 	}
+	output := newLockedTerminalWriter(options.Output)
 	model := newDashboardModel(options, apps, executor)
+	model.copyText = output.WriteClipboard
 	model.parentCtx = ctx
 	programOptions := []tea.ProgramOption{
 		tea.WithInput(options.Input),
-		tea.WithOutput(options.Output),
+		tea.WithOutput(output),
+		tea.WithMouseCellMotion(),
 	}
 	if !options.Preview {
 		programOptions = append(programOptions, tea.WithAltScreen())
@@ -360,6 +380,7 @@ func newDashboardModel(
 		width:        100,
 		height:       30,
 		follow:       true,
+		mouseEnabled: true,
 		globalLog:    NewLogBuffer(MaxTaskLogLines),
 	}
 	model.api = &dashboardAPI{model: model}
@@ -403,7 +424,7 @@ func newDashboardModel(
 		spinner.WithStyle(theme.Info),
 	)
 	model.viewport = viewport.New(40, 10)
-	model.viewport.MouseWheelEnabled = false
+	model.viewport.MouseWheelEnabled = true
 	model.recalcLayout()
 	return model
 }
@@ -457,6 +478,26 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
+	case tea.MouseMsg:
+		event := tea.MouseEvent(msg)
+		if event.IsWheel() {
+			if m.activePane == paneDetails {
+				var cmd tea.Cmd
+				m.viewport, cmd = m.viewport.Update(msg)
+				m.updateDetailFollow()
+				return m, cmd
+			}
+			delta := m.viewport.MouseWheelDelta
+			if delta <= 0 {
+				delta = 3
+			}
+			if msg.Button == tea.MouseButtonWheelUp {
+				delta = -delta
+			}
+			m.moveSelection(delta)
+			return m, nil
+		}
+		return m, m.handleDashboardMouse(event)
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case previewReadyMsg:
@@ -588,31 +629,57 @@ func (m *dashboardModel) handleCheckDone(msg itemCheckDoneMsg) (tea.Model, tea.C
 	return m, tea.Batch(commands...)
 }
 
+func (m *dashboardModel) activatePaneAt(y int) {
+	listTop := 2
+	detailTop := listTop + m.listHeight
+	switch {
+	case y >= listTop && y < detailTop:
+		m.activePane = paneList
+	case y >= detailTop && y < detailTop+m.detailHeight:
+		m.activePane = paneDetails
+	}
+}
+
 func (m *dashboardModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
+	case "v", "V":
+		m.mouseEnabled = !m.mouseEnabled
+		if m.mouseEnabled {
+			return m, func() tea.Msg { return tea.EnableMouseCellMotion() }
+		}
+		return m, func() tea.Msg { return tea.DisableMouse() }
+	case "tab":
+		m.toggleActivePane()
+		return m, nil
 	case "up", "k":
-		m.moveSelection(-1)
+		m.moveActivePane(-1)
 		return m, nil
 	case "down", "j":
-		m.moveSelection(1)
+		m.moveActivePane(1)
 		return m, nil
 	case " ":
-		m.expandAll()
+		if m.activePane == paneDetails {
+			m.pageDetails(1)
+		} else {
+			m.toggleSelection()
+		}
 		return m, nil
 	case "right", "l":
-		m.expandSelection()
+		if m.activePane == paneList {
+			m.expandSelection()
+		}
 		return m, nil
 	case "left", "h":
-		m.collapseSelection()
+		if m.activePane == paneList {
+			m.collapseSelection()
+		}
 		return m, nil
 	case "pgup":
-		m.viewport.ViewUp()
-		m.follow = false
+		m.pageActivePane(-1)
 		return m, nil
 	case "pgdown":
-		m.viewport.ViewDown()
-		m.follow = m.viewport.AtBottom()
+		m.pageActivePane(1)
 		return m, nil
 	case "ctrl+c":
 		return m.handleInterrupt()
@@ -717,23 +784,16 @@ func (m *dashboardModel) expandSelection() {
 	m.refreshDetailContent()
 }
 
-func (m *dashboardModel) expandAll() {
-	row, ok := m.selectedRow()
-	for appIndex := range m.apps {
-		m.expandedApps[appIndex] = true
+func (m *dashboardModel) toggleSelection() {
+	rows := m.buildRows()
+	if len(rows) == 0 {
+		return
 	}
-	if ok {
-		rows := m.buildRows()
-		for index, candidate := range rows {
-			if row.kind == rowItem && candidate.kind == rowItem && candidate.item == row.item {
-				m.cursor = index
-				break
-			}
-			if row.kind == rowApp && candidate.kind == rowApp && candidate.app == row.app {
-				m.cursor = index
-				break
-			}
-		}
+	m.cursor = clamp(m.cursor, 0, len(rows)-1)
+	row := rows[m.cursor]
+	m.expandedApps[row.app] = !m.expandedApps[row.app]
+	if !m.expandedApps[row.app] {
+		m.focusApp(row.app)
 	}
 	m.refreshDetailContent()
 }
@@ -821,6 +881,54 @@ func (m *dashboardModel) startExecution() tea.Cmd {
 			return execFinishedMsg{}
 		}
 		return execFinishedMsg{err: executor(ctx, m.api)}
+	}
+}
+
+func (m *dashboardModel) toggleActivePane() {
+	if m.activePane == paneList {
+		m.activePane = paneDetails
+	} else {
+		m.activePane = paneList
+	}
+}
+
+func (m *dashboardModel) moveActivePane(delta int) {
+	if m.activePane == paneDetails {
+		m.scrollDetails(delta)
+		return
+	}
+	m.moveSelection(delta)
+}
+
+func (m *dashboardModel) pageActivePane(direction int) {
+	if m.activePane == paneDetails {
+		m.pageDetails(direction)
+		return
+	}
+	m.moveSelection(direction * max(1, m.listBody-1))
+}
+
+func (m *dashboardModel) scrollDetails(delta int) {
+	if delta < 0 {
+		m.viewport.LineUp(-delta)
+	} else {
+		m.viewport.LineDown(delta)
+	}
+	m.updateDetailFollow()
+}
+
+func (m *dashboardModel) pageDetails(direction int) {
+	if direction < 0 {
+		m.viewport.ViewUp()
+	} else {
+		m.viewport.ViewDown()
+	}
+	m.updateDetailFollow()
+}
+
+func (m *dashboardModel) updateDetailFollow() {
+	if !m.usesDetailViewport() {
+		m.follow = m.viewport.AtBottom()
 	}
 }
 
@@ -989,6 +1097,9 @@ func (m *dashboardModel) recalcLayout() {
 	m.listBody = max(1, m.listHeight-3)
 	m.detailBody = max(1, m.detailHeight-3)
 	m.viewport.Width = max(8, m.width-4)
+	if m.usesDetailViewport() {
+		m.viewport.Width = max(8, m.viewport.Width-2)
+	}
 	m.viewport.Height = m.detailBody
 	m.refreshDetailContent()
 }
@@ -1001,6 +1112,15 @@ func (m *dashboardModel) refreshDetailContent() {
 	} else {
 		lines = m.detailLines(innerWidth)
 	}
+	plainLines := make([]string, len(lines))
+	for index, line := range lines {
+		plainLines[index] = ansi.Strip(line)
+	}
+	if !dashboardLinesEqual(m.detailPlainLines, plainLines) {
+		m.selection = nil
+		m.mouseDrag = nil
+	}
+	m.detailPlainLines = plainLines
 	m.viewport.SetContent(strings.Join(lines, "\n"))
 	if m.phase == dashboardRunning || m.phase == dashboardDone {
 		if m.follow {
@@ -1023,14 +1143,14 @@ func (m *dashboardModel) View() string {
 	header := m.theme.RenderTitleBar("dotkit", m.options.Title, m.phaseBadge(), width)
 	meta := m.renderMetaLine(width)
 	listCard := m.theme.CardBox(
-		"Apps",
+		m.paneTitle("Apps", paneList),
 		m.renderListBody(max(1, width-4)),
 		width,
 		m.listHeight,
 		m.listBorderColor(),
 	)
 	detailCard := m.theme.CardBox(
-		m.detailCardTitle(),
+		m.paneTitle(m.detailCardTitle(), paneDetails),
 		m.renderDetailBody(max(1, width-4)),
 		width,
 		m.detailHeight,
@@ -1043,6 +1163,14 @@ func (m *dashboardModel) View() string {
 		lines = lines[:height]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m *dashboardModel) paneTitle(title string, pane dashboardPane) string {
+	glyph := "○"
+	if m.activePane == pane {
+		glyph = "●"
+	}
+	return glyph + " " + title
 }
 
 func (m *dashboardModel) phaseBadge() string {
@@ -1164,7 +1292,15 @@ func (m *dashboardModel) footerHints() []KeyHint {
 	nav := []KeyHint{
 		{Key: "↑/↓", Label: "Select"},
 		{Key: "space", Label: "Expand"},
-		{Key: "←/→", Label: "Group"},
+		{Key: "tab", Label: "Details"},
+		{Key: "double-click", Label: "Copy"},
+	}
+	if m.activePane == paneDetails {
+		nav = []KeyHint{
+			{Key: "↑/↓", Label: "Scroll"},
+			{Key: "tab", Label: "Apps"},
+			{Key: "double-click", Label: "Copy"},
+		}
 	}
 	if !m.checksDone {
 		if m.options.Preview {
@@ -1184,23 +1320,19 @@ func (m *dashboardModel) footerHints() []KeyHint {
 	switch m.phase {
 	case dashboardPreview:
 		return append(nav,
-			KeyHint{Key: "PgDn", Label: "Details"},
 			KeyHint{Key: "esc/q", Label: "Exit"},
 		)
 	case dashboardReview:
 		return append(nav,
-			KeyHint{Key: "PgDn", Label: "Details"},
 			KeyHint{Key: "enter", Label: "Run"},
 			KeyHint{Key: "esc/q", Label: "Cancel"},
 		)
 	case dashboardRunning:
 		return append(nav,
-			KeyHint{Key: "PgUp/PgDn", Label: "Log"},
 			KeyHint{Key: "ctrl+c", Label: "Cancel"},
 		)
 	default:
 		return append(nav,
-			KeyHint{Key: "PgUp/PgDn", Label: "Log"},
 			KeyHint{Key: "enter/q", Label: "Exit"},
 		)
 	}
@@ -1346,34 +1478,28 @@ func (m *dashboardModel) appSummary(appIndex int) string {
 }
 
 type dashboardItemColumns struct {
-	indent    int
-	gap       int
-	name      int
-	meta      int
-	encrypted int
-	state     int
+	indent int
+	gap    int
+	name   int
+	meta   int
+	state  int
 }
 
 func (m *dashboardModel) itemColumns(innerWidth int) dashboardItemColumns {
-	columns := dashboardItemColumns{indent: 4, gap: 2, meta: 6, state: 8}
+	columns := dashboardItemColumns{indent: 4, gap: 2, meta: 8, state: 8}
 	for itemIndex, item := range m.items {
 		columns.meta = max(columns.meta, ansi.StringWidth(item.metaLabel()))
-		columns.encrypted = max(columns.encrypted, ansi.StringWidth(item.encryptedLabel()))
 		columns.state = max(columns.state, ansi.StringWidth(m.stateCell(itemIndex)))
 	}
 	columns.meta = min(columns.meta, 16)
 	columns.state = min(columns.state, 18)
-	gapCount := 2
-	if columns.encrypted > 0 {
-		gapCount = 3
-	}
-	fixed := columns.indent + columns.gap*gapCount + columns.meta + columns.encrypted + columns.state
+	fixed := columns.indent + columns.gap*2 + columns.meta + columns.state
 	columns.name = max(4, innerWidth-fixed)
 	if columns.name < 6 {
 		columns.meta = max(4, columns.meta-(6-columns.name))
 		columns.name = max(
 			4,
-			innerWidth-columns.indent-columns.gap*gapCount-columns.meta-columns.encrypted-columns.state,
+			innerWidth-columns.indent-columns.gap*2-columns.meta-columns.state,
 		)
 	}
 	return columns
@@ -1388,13 +1514,6 @@ func (m *dashboardModel) renderItemRow(itemIndex int, innerWidth int, selected b
 	name := truncateDashboardPath(item.displayName(), columns.name)
 	meta := ansi.Truncate(item.metaLabel(), columns.meta, "…")
 	stateCell := ansi.Truncate(m.stateCell(itemIndex), columns.state, "…")
-	encryptedCell := ""
-	if columns.encrypted > 0 {
-		encryptedCell = padDashboardCell(
-			ansi.Truncate(item.encryptedLabel(), columns.encrypted, "…"),
-			columns.encrypted,
-		)
-	}
 
 	indent := strings.Repeat(" ", columns.indent)
 	nameCell := padDashboardCell(name, columns.name)
@@ -1402,43 +1521,21 @@ func (m *dashboardModel) renderItemRow(itemIndex int, innerWidth int, selected b
 	stateCell = padDashboardCell(stateCell, columns.state)
 	gap := strings.Repeat(" ", columns.gap)
 
-	gapCount := 2
-	if columns.encrypted > 0 {
-		gapCount = 3
-	}
-	totalWidth := columns.indent + columns.name + columns.gap*gapCount +
-		columns.meta + columns.encrypted + columns.state
-	if totalWidth <= innerWidth {
-		stateCell = padRightWidth(stateCell, columns.state+innerWidth-totalWidth)
-	} else {
-		line := indent + nameCell + gap + metaCell + gap + stateCell
-		if columns.encrypted > 0 {
-			line = indent + nameCell + gap + metaCell + gap + encryptedCell + gap + stateCell
-		}
-		line = ansi.Truncate(line, innerWidth, "…")
-		if selected {
-			return m.theme.SelectedText.Width(innerWidth).Render(ansi.Strip(line))
-		}
-		return line
-	}
-
 	if selected {
 		background := m.theme.Palette.AccentSoft
 		selectedText := m.theme.Text.Background(background)
 		selectedMeta := m.theme.Muted.Background(background)
-		selectedEncrypted := m.theme.Warning.Background(background)
 		selectedState := m.itemStateStyle(m.states[itemIndex]).Background(background)
-		line := selectedText.Render(indent+nameCell+gap) + selectedMeta.Render(metaCell)
-		if columns.encrypted > 0 {
-			line += selectedMeta.Render(gap) + selectedEncrypted.Render(encryptedCell)
-		}
-		return line + selectedMeta.Render(gap) + selectedState.Render(stateCell)
+		line := selectedText.Render(indent+nameCell+gap) +
+			selectedMeta.Render(metaCell+gap) +
+			selectedState.Render(stateCell)
+		return ansi.Truncate(line, innerWidth, "…")
 	}
-	line := indent + m.theme.Text.Render(nameCell) + gap + m.theme.Muted.Render(metaCell)
-	if columns.encrypted > 0 {
-		line += gap + m.theme.Warning.Render(encryptedCell)
-	}
-	return line + gap + m.itemStateStyle(m.states[itemIndex]).Render(stateCell)
+	line := indent +
+		m.theme.Text.Render(nameCell) + gap +
+		m.theme.Muted.Render(metaCell) + gap +
+		m.itemStateStyle(m.states[itemIndex]).Render(stateCell)
+	return ansi.Truncate(line, innerWidth, "…")
 }
 
 func (m *dashboardModel) stateCell(itemIndex int) string {
@@ -1519,22 +1616,18 @@ func (item PlanItem) metaLabel() string {
 	if item.Kind == ItemHook {
 		return "Hook"
 	}
-	return item.modeLabel()
+	return item.fileTypeLabel()
 }
 
-func (item PlanItem) modeLabel() string {
-	mode := strings.TrimSpace(item.Mode)
-	if mode == "" {
-		mode = "symlink"
+func (item PlanItem) fileTypeLabel() string {
+	switch {
+	case item.Encrypted:
+		return "encrypt"
+	case item.Template:
+		return "template"
+	default:
+		return "file"
 	}
-	return mode
-}
-
-func (item PlanItem) encryptedLabel() string {
-	if item.Kind == ItemConfig && item.Encrypted {
-		return dashboardLockGlyph
-	}
-	return ""
 }
 
 var defaultItemLabels = map[ItemKind]ItemLabels{
@@ -1609,18 +1702,61 @@ func compactHomePath(path string) string {
 }
 
 func (m *dashboardModel) renderDetailBody(innerWidth int) []string {
+	showScrollbar := m.usesDetailViewport() && m.viewport.TotalLineCount() > m.detailBody
+	contentWidth := innerWidth
+	if m.usesDetailViewport() {
+		contentWidth = max(1, innerWidth-2)
+	}
 	viewportLines := strings.Split(m.viewport.View(), "\n")
 	if len(viewportLines) > m.detailBody {
 		viewportLines = viewportLines[:m.detailBody]
 	}
 	lines := make([]string, 0, m.detailBody)
-	for _, line := range viewportLines {
-		lines = append(lines, ansi.Truncate(line, innerWidth, "…"))
+	for offset, line := range viewportLines {
+		line = ansi.Truncate(line, contentWidth, "…")
+		if start, end, ok := m.selectionCellsOnLine(m.viewport.YOffset+offset, contentWidth); ok {
+			line = dashboardHighlightCells(line, start, end)
+		}
+		lines = append(lines, line)
 	}
 	for len(lines) < min(1, m.detailBody) {
 		lines = append(lines, "")
 	}
+	if showScrollbar {
+		scrollbar := m.detailScrollbar()
+		for len(lines) < m.detailBody {
+			lines = append(lines, "")
+		}
+		for index := range lines {
+			lines[index] = padRightWidth(lines[index], contentWidth) + " " + scrollbar[index]
+		}
+	}
 	return lines
+}
+
+func (m *dashboardModel) usesDetailViewport() bool {
+	return m.phase != dashboardRunning && m.phase != dashboardDone
+}
+
+func (m *dashboardModel) detailScrollbar() []string {
+	total := m.viewport.TotalLineCount()
+	visible := m.detailBody
+	thumbHeight := max(1, visible*visible/total)
+	thumbHeight = min(thumbHeight, visible)
+	maxStart := visible - thumbHeight
+	maxOffset := max(1, total-visible)
+	start := (m.viewport.YOffset*maxStart + maxOffset/2) / maxOffset
+	start = clamp(start, 0, maxStart)
+
+	bar := make([]string, visible)
+	for index := range bar {
+		if index >= start && index < start+thumbHeight {
+			bar[index] = m.theme.Accent.Render(dashboardScrollThumb)
+		} else {
+			bar[index] = m.theme.Muted.Render(dashboardScrollTrack)
+		}
+	}
+	return bar
 }
 
 func (m *dashboardModel) detailLines(innerWidth int) []string {
@@ -1649,7 +1785,7 @@ func (m *dashboardModel) appDetailLines(appIndex int, innerWidth int) []string {
 	if m.phase == dashboardPreview {
 		lines = append(lines, m.theme.Muted.Render("Preview mode will not modify any files."))
 	} else {
-		hint := "Use ←/→ to collapse or expand the selected app, space to expand all; select an item to view source path, mode, and excludes."
+		hint := "Use ←/→ or space to toggle the selected app; select an item to view its details."
 		for _, line := range wrapPlain(hint, innerWidth) {
 			lines = append(lines, m.theme.Muted.Render(line))
 		}
@@ -1682,30 +1818,15 @@ func (m *dashboardModel) itemDetailLines(itemIndex int, innerWidth int) []string
 			lines = appendDetailField(lines, "Note", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 	} else {
-		lines = appendDetailField(lines, "Mode", item.modeLabel(), innerWidth, m.theme.Muted, m.theme.Text)
+		template := "No"
+		if item.Template {
+			template = "Yes"
+		}
+		lines = appendDetailField(lines, "Template", template, innerWidth, m.theme.Muted, m.theme.Text)
 		if item.Encrypted {
 			lines = appendDetailField(lines, "Encrypted", "Yes", innerWidth, m.theme.Muted, m.theme.Text)
-			if len(item.EncryptedFiles) > 0 {
-				lines = appendDetailField(
-					lines,
-					"Encrypted files",
-					strings.Join(item.EncryptedFiles, ", "),
-					innerWidth,
-					m.theme.Muted,
-					m.theme.Text,
-				)
-			}
 		} else {
 			lines = appendDetailField(lines, "Encrypted", "No", innerWidth, m.theme.Muted, m.theme.Text)
-		}
-		if strings.TrimSpace(item.Source) != "" {
-			lines = appendDetailField(lines, "Source", item.Source, innerWidth, m.theme.Muted, m.theme.Text)
-		}
-		if strings.TrimSpace(item.SourcePath) != "" {
-			lines = appendDetailField(lines, "Source path", item.SourcePath, innerWidth, m.theme.Muted, m.theme.Text)
-		}
-		if strings.TrimSpace(item.Target) != "" {
-			lines = appendDetailField(lines, "Target", item.Target, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.Permissions) != "" {
 			lines = appendDetailField(lines, "Permissions", item.Permissions, innerWidth, m.theme.Muted, m.theme.Text)
@@ -1727,6 +1848,18 @@ func (m *dashboardModel) itemDetailLines(itemIndex int, innerWidth int) []string
 	if errorText := strings.TrimSpace(m.errors[itemIndex]); errorText != "" {
 		lines = appendDetailField(lines, "Error", errorText, innerWidth, m.theme.Error, m.theme.Error)
 	}
+	if item.Kind == ItemConfig {
+		sourcePath := strings.TrimSpace(item.SourcePath)
+		if sourcePath == "" {
+			sourcePath = strings.TrimSpace(item.Source)
+		}
+		if sourcePath != "" {
+			lines = appendDetailField(lines, "Source", sourcePath, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+		if strings.TrimSpace(item.Target) != "" {
+			lines = appendDetailField(lines, "Target", item.Target, innerWidth, m.theme.Muted, m.theme.Text)
+		}
+	}
 	return lines
 }
 
@@ -1736,18 +1869,18 @@ func appendDetailField(
 	width int,
 	labelStyle, valueStyle lipgloss.Style,
 ) []string {
-	prefix := padRightWidth(label, 16)
+	prefix := strings.TrimSpace(label) + "  "
 	prefixWidth := ansi.StringWidth(prefix)
-	valueWidth := max(8, width-prefixWidth-1)
+	valueWidth := max(8, width-prefixWidth)
 	wrapped := wrapPlain(strings.TrimSpace(value), valueWidth)
 	if len(wrapped) == 0 {
 		wrapped = []string{"—"}
 	}
 	for index, line := range wrapped {
 		if index == 0 {
-			lines = append(lines, labelStyle.Render(prefix+" ")+valueStyle.Render(line))
+			lines = append(lines, labelStyle.Render(prefix)+valueStyle.Render(line))
 		} else {
-			lines = append(lines, strings.Repeat(" ", prefixWidth+1)+valueStyle.Render(line))
+			lines = append(lines, strings.Repeat(" ", prefixWidth)+valueStyle.Render(line))
 		}
 	}
 	return lines

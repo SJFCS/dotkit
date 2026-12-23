@@ -306,7 +306,7 @@ func (a *App) buildUnapplyPlan(
 				Source:      record.Source,
 				Target:      target,
 				Rule:        record.Rule,
-				Mode:        record.Mode,
+				Template:    config.IsTemplateFile(record.Source),
 				Permissions: record.Permissions,
 				Backup:      record.Backup,
 				SecretCopy:  record.SecretCopy,

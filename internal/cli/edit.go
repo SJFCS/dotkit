@@ -26,10 +26,24 @@ func (a *App) commandEdit(root, inputPath string) error {
 		return err
 	}
 	ctx := a.context()
+	var sessionEnv crypto.SessionEnv
+	if configured {
+		encrypted, err := crypto.IsEncrypted(source, cfg.Encryption.Header())
+		if err != nil {
+			return err
+		}
+		if encrypted {
+			sessionEnv, _, err = a.acquireEncryptionSession(ctx, cfg, nil, -1)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	return a.runLockedState(ctx, cfg, lockedStateOptions{
 		recoverConfig: true,
 		stdout:        a.Stdout,
 		stderr:        a.Stderr,
+		sessionEnv:    sessionEnv,
 	}, func(_ *state.Store, crypt *crypto.Manager) error {
 		wasEncrypted := false
 		if configured {

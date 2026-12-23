@@ -15,6 +15,7 @@ type lockedStateOptions struct {
 	save          bool
 	stdout        io.Writer
 	stderr        io.Writer
+	sessionEnv    crypto.SessionEnv
 }
 
 func (a *App) runLockedState(
@@ -33,7 +34,13 @@ func (a *App) runLockedState(
 	if err != nil {
 		return err
 	}
-	crypt := a.newCryptoManager(cfg, store, options.stdout, options.stderr)
+	crypt := a.newCryptoManagerWithEnv(
+		cfg,
+		store,
+		options.stdout,
+		options.stderr,
+		options.sessionEnv,
+	)
 	if options.recoverConfig {
 		if err := crypt.Recover(ctx); err != nil {
 			return err
@@ -53,12 +60,22 @@ func (a *App) newCryptoManager(
 	store *state.Store,
 	stdout, stderr io.Writer,
 ) *crypto.Manager {
+	return a.newCryptoManagerWithEnv(cfg, store, stdout, stderr, nil)
+}
+
+func (a *App) newCryptoManagerWithEnv(
+	cfg *config.Config,
+	store *state.Store,
+	stdout, stderr io.Writer,
+	env crypto.SessionEnv,
+) *crypto.Manager {
 	return &crypto.Manager{
 		Settings: cfg.Encryption,
 		State:    store,
 		Root:     cfg.Root,
 		Stdout:   stdout,
 		Stderr:   stderr,
+		Env:      env,
 	}
 }
 

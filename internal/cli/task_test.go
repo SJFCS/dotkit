@@ -47,7 +47,7 @@ func TestBuildApplyDashboardInventoryUsesDeclarations(t *testing.T) {
 				},
 			},
 		},
-		Config: config.DeploySettings{DefaultMode: "symlink"},
+		Config: config.DeploySettings{},
 	}
 	app := &config.Application{
 		Name: "nvim",
@@ -59,14 +59,12 @@ func TestBuildApplyDashboardInventoryUsesDeclarations(t *testing.T) {
 		Config: config.ConfigRules{
 			{
 				Source: ".configs/nvim",
-				Mode:   "symlink",
 				Targets: map[string]string{
 					"linux": filepath.Join(root, "targets", "nvim"),
 				},
 			},
 			{
 				Source: ".configs/nvim/init.lua",
-				Mode:   "copy",
 				Targets: map[string]string{
 					"linux": filepath.Join(root, "targets", "nvim", "init.lua"),
 				},
@@ -116,9 +114,9 @@ func TestBuildApplyDashboardInventoryUsesDeclarations(t *testing.T) {
 		items[2].Kind != tui.ItemPackage ||
 		items[2].Name != "fd" ||
 		items[3].Kind != tui.ItemConfig ||
-		items[3].Mode != "symlink" ||
+		items[3].Template ||
 		items[4].Kind != tui.ItemConfig ||
-		items[4].Mode != "copy" ||
+		items[4].Template ||
 		items[5].Kind != tui.ItemHook ||
 		items[5].Name != "post_install" ||
 		items[5].Command != "echo post" {
@@ -193,6 +191,30 @@ func TestEncryptedRuleDetailsListsFilesAndHonorsExcludes(t *testing.T) {
 	}
 }
 
+func TestDeployOperationDescriptionOmitsTemplateSuffix(t *testing.T) {
+	root := t.TempDir()
+	cfg := &config.Config{Root: root}
+	app := &config.Application{Name: "example"}
+	source := filepath.Join(root, ".configs", "example", "generated.conf.tmpl")
+	target := filepath.Join(root, "Library", "Application Support", "example", "generated.conf")
+	operation := deployOperation(
+		cfg,
+		app,
+		0,
+		config.ConfigRule{Source: ".configs/example/generated.conf.tmpl"},
+		target,
+		"host",
+		nil,
+	)
+	if !operation.Template {
+		t.Fatal("template source was not marked as a template")
+	}
+	want := fmt.Sprintf("Deploy %s -> %s", source, target)
+	if operation.Description != want {
+		t.Fatalf("description = %q, want %q", operation.Description, want)
+	}
+}
+
 func TestBuildApplyDashboardInventoryMarksEncryptedCopyRules(t *testing.T) {
 	root := t.TempDir()
 	applicationsDir := filepath.Join(root, ".dotkit", "applications")
@@ -212,14 +234,13 @@ func TestBuildApplyDashboardInventoryMarksEncryptedCopyRules(t *testing.T) {
 			Platforms: map[string][]string{"linux": {"brew"}},
 			Managers:  map[string]config.PackageManager{},
 		},
-		Config: config.DeploySettings{DefaultMode: "symlink"},
+		Config: config.DeploySettings{},
 	}
 	app := &config.Application{
 		Name: "demo",
 		Config: config.ConfigRules{
 			{
 				Source: ".configs/dir",
-				Mode:   "symlink",
 				Targets: map[string]string{
 					"linux": filepath.Join(root, "targets", "dir"),
 				},
@@ -227,7 +248,6 @@ func TestBuildApplyDashboardInventoryMarksEncryptedCopyRules(t *testing.T) {
 			{
 				Source:  ".configs/dir/secret",
 				Encrypt: true,
-				Mode:    "copy",
 				Targets: map[string]string{
 					"linux": filepath.Join(root, "targets", "dir", "secret"),
 				},
@@ -261,8 +281,8 @@ func TestBuildApplyDashboardInventoryMarksEncryptedCopyRules(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("config item count = %d, want 2", len(items))
 	}
-	if items[0].Encrypted || len(items[0].EncryptedFiles) != 0 {
-		t.Fatalf("symlink rule displayed encryption: %#v", items[0])
+	if !items[0].Encrypted || !reflect.DeepEqual(items[0].EncryptedFiles, []string{"secret"}) {
+		t.Fatalf("directory rule did not display its encrypted file: %#v", items[0])
 	}
 	if !items[1].Encrypted || !reflect.DeepEqual(items[1].EncryptedFiles, []string{"secret"}) {
 		t.Fatalf("encrypted copy rule = %#v", items[1])
@@ -355,6 +375,7 @@ func TestBuildApplyPlanReusesDashboardInspections(t *testing.T) {
 		false,
 		true,
 		inspections,
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("build apply plan: %v", err)
@@ -379,7 +400,7 @@ func TestBuildUnapplyDashboardInventoryPreservesOperationMapping(t *testing.T) {
 				"brew": {Executable: "brew"},
 			},
 		},
-		Config: config.DeploySettings{DefaultMode: "copy"},
+		Config: config.DeploySettings{},
 	}
 	app := &config.Application{
 		Name: "nvim",
@@ -389,7 +410,6 @@ func TestBuildUnapplyDashboardInventoryPreservesOperationMapping(t *testing.T) {
 		Config: config.ConfigRules{
 			{
 				Source: ".configs/nvim/config",
-				Mode:   "copy",
 				Targets: map[string]string{
 					"linux": target,
 				},
@@ -433,7 +453,6 @@ func TestBuildUnapplyDashboardInventoryPreservesOperationMapping(t *testing.T) {
 	store.Data.Files[target] = &state.FileRecord{
 		Source:    filepath.Join(root, ".configs", "nvim", "config"),
 		App:       "nvim",
-		Mode:      "copy",
 		Encrypt:   true,
 		Owners:    []string{"host"},
 		Digest:    "digest",
@@ -471,7 +490,7 @@ func TestBuildUnapplyDashboardInventoryPreservesOperationMapping(t *testing.T) {
 	}
 	configItem := inventory.apps[0].Items[1]
 	if configItem.Kind != tui.ItemConfig ||
-		configItem.Mode != "copy" ||
+		configItem.Template ||
 		!configItem.Encrypted ||
 		configItem.Labels.Pending != "Pending" {
 		t.Fatalf("restore item = %#v", configItem)
@@ -582,7 +601,7 @@ func TestBuildUnapplyDashboardInventoryShowsDeclarationsWithoutOperations(t *tes
 				"brew": {Executable: "brew"},
 			},
 		},
-		Config: config.DeploySettings{DefaultMode: "copy"},
+		Config: config.DeploySettings{},
 	}
 	app := &config.Application{
 		Name: "nvim",
@@ -592,7 +611,6 @@ func TestBuildUnapplyDashboardInventoryShowsDeclarationsWithoutOperations(t *tes
 		Config: config.ConfigRules{
 			{
 				Source: ".configs/nvim/config",
-				Mode:   "copy",
 				Targets: map[string]string{
 					"linux": target,
 				},
@@ -671,14 +689,13 @@ func TestBuildUnapplyDashboardInventoryMergesLeftoverIntoDeclaredApp(t *testing.
 	leftoverTarget := filepath.Join(root, "targets", "leftover")
 	cfg := &config.Config{
 		Root:   root,
-		Config: config.DeploySettings{DefaultMode: "copy"},
+		Config: config.DeploySettings{},
 	}
 	app := &config.Application{
 		Name: "nvim",
 		Config: config.ConfigRules{
 			{
 				Source: ".configs/nvim/declared",
-				Mode:   "copy",
 				Targets: map[string]string{
 					"linux": declaredTarget,
 				},
@@ -726,7 +743,6 @@ func TestUnapplyDashboardShowsDeclarationsWhenPlanIsEmpty(t *testing.T) {
 	appYAML := fmt.Sprintf(`- name: app
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
 `, target)
@@ -770,7 +786,6 @@ func TestApplyDashboardReceivesDeclarationInventory(t *testing.T) {
 	appYAML := fmt.Sprintf(`- name: app
   config:
     - source: .configs/app/config
-      mode: copy
       targets:
         linux: %q
   hooks:

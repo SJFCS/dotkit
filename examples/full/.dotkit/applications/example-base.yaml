@@ -8,7 +8,6 @@
   packages: []
   config:
     - source: .configs/example-base
-      mode: copy
       permissions: "0644"
       targets:
         windows: "${LOCALAPPDATA}/example-base"

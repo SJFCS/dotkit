@@ -15,7 +15,6 @@ func TestRegisteredEncryptionFilesScansEncryptedRulesAndExcludes(t *testing.T) {
   config:
     - source: .configs/shared
       encrypt: true
-      mode: copy
       exclude:
         - plain
         - private
@@ -24,14 +23,13 @@ func TestRegisteredEncryptionFilesScansEncryptedRulesAndExcludes(t *testing.T) {
 `,
 		"second.yaml": `- name: second
   config:
-    - source: .configs/shared/secret
+    - source: .configs/shared/secret.tmpl
       encrypt: true
-      mode: template
       targets:
         linux: /tmp/second
 `,
 	})
-	for _, name := range []string{"secret", "plain", "other", "private/nested"} {
+	for _, name := range []string{"secret.tmpl", "plain", "other", "private/nested"} {
 		writeEncryptionTestFile(t, filepath.Join(root, ".configs", "shared", name), "value")
 	}
 	cfg, err := Load(root)
@@ -49,7 +47,7 @@ func TestRegisteredEncryptionFilesScansEncryptedRulesAndExcludes(t *testing.T) {
 		!reflect.DeepEqual(files[0].Applications, []string{"first"}) {
 		t.Fatalf("first registered file = %#v", files[0])
 	}
-	if filepath.Base(files[1].Path) != "secret" ||
+	if filepath.Base(files[1].Path) != "secret.tmpl" ||
 		!reflect.DeepEqual(files[1].Applications, []string{"first", "second"}) {
 		t.Fatalf("second registered file = %#v", files[1])
 	}
@@ -63,7 +61,6 @@ func TestEnsureEncryptionRuleSplitsDirectoryRule(t *testing.T) {
   config:
     - source: .configs/app/themes
       permissions: "0751"
-      mode: symlink
       exclude:
         - existing
       targets:
@@ -104,12 +101,12 @@ func TestEnsureEncryptionRuleSplitsDirectoryRule(t *testing.T) {
 	if !reflect.DeepEqual(parent.Exclude, []string{"existing", "secret"}) {
 		t.Fatalf("parent excludes = %#v", parent.Exclude)
 	}
-	if parent.Mode != "symlink" || parent.Permissions != "0751" || parent.Encrypt {
+	if parent.Permissions != "0751" || parent.Encrypt {
 		t.Fatalf("parent rule changed unexpectedly: %#v", parent)
 	}
 	child := apps[0].Config[1]
 	if child.Source != ".configs/app/themes/secret" || !child.Encrypt ||
-		child.Mode != "copy" || child.Permissions != "0751" {
+		child.Permissions != "0751" {
 		t.Fatalf("generated child rule = %#v", child)
 	}
 	if child.Targets["linux"] != "~/.config/ghostty/themes/secret" ||
@@ -125,6 +122,40 @@ func TestEnsureEncryptionRuleSplitsDirectoryRule(t *testing.T) {
 	}
 }
 
+func TestEnsureEncryptionRuleStripsTemplateSuffixFromGeneratedTarget(t *testing.T) {
+	root := t.TempDir()
+	writeEncryptionConfig(t, root, map[string]string{
+		"app.yaml": `- name: app
+  config:
+    - source: .configs/app/themes
+      targets:
+        linux: /tmp/app/themes
+`,
+	})
+	secret := filepath.Join(root, ".configs", "app", "themes", "secret.tmpl")
+	writeEncryptionTestFile(t, secret, "secret")
+	cfg, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureEncryptionRule(cfg, secret); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps, err := LoadApplications(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := apps[0].Config[1]
+	if child.Source != ".configs/app/themes/secret.tmpl" ||
+		child.Targets["linux"] != "/tmp/app/themes/secret" {
+		t.Fatalf("generated template rule = %#v", child)
+	}
+}
+
 func TestEnsureEncryptionRuleUpdatesExactRuleAndDirectoryExclude(t *testing.T) {
 	root := t.TempDir()
 	writeEncryptionConfig(t, root, map[string]string{
@@ -133,7 +164,6 @@ func TestEnsureEncryptionRuleUpdatesExactRuleAndDirectoryExclude(t *testing.T) {
   config:
     - source: .configs/app/themes
       permissions: "0640"
-      mode: symlink
       targets:
         linux: ~/.config/themes
     - source: .configs/app/themes/secret
@@ -155,7 +185,7 @@ func TestEnsureEncryptionRuleUpdatesExactRuleAndDirectoryExclude(t *testing.T) {
 		t.Fatalf("updated applications = %#v", updated)
 	}
 	raw := string(mustReadConfigTestFile(t, filepath.Join(cfg.ApplicationsDir(), "app.yaml")))
-	for _, expected := range []string{"keep application comment", "encrypt: true", "mode: copy", "exclude:"} {
+	for _, expected := range []string{"keep application comment", "encrypt: true", "exclude:"} {
 		if !strings.Contains(raw, expected) {
 			t.Fatalf("updated YAML missing %q:\n%s", expected, raw)
 		}
@@ -175,7 +205,7 @@ func TestEnsureEncryptionRuleUpdatesExactRuleAndDirectoryExclude(t *testing.T) {
 		t.Fatalf("directory excludes = %#v", apps[0].Config[0].Exclude)
 	}
 	exact := apps[0].Config[1]
-	if !exact.Encrypt || exact.Mode != "copy" || exact.Targets["linux"] != "~/.config/themes/secret" {
+	if !exact.Encrypt || exact.Targets["linux"] != "~/.config/themes/secret" {
 		t.Fatalf("exact rule = %#v", exact)
 	}
 	updated, err = EnsureEncryptionRule(cfg, secret)
@@ -192,13 +222,12 @@ func TestEnsureEncryptionRulePreservesTemplateExactRule(t *testing.T) {
 	writeEncryptionConfig(t, root, map[string]string{
 		"app.yaml": `- name: app
   config:
-    - source: .configs/app/secret
-      mode: template
+    - source: .configs/app/secret.tmpl
       targets:
         linux: ~/.config/app/secret
 `,
 	})
-	secret := filepath.Join(root, ".configs", "app", "secret")
+	secret := filepath.Join(root, ".configs", "app", "secret.tmpl")
 	writeEncryptionTestFile(t, secret, "secret")
 	cfg, err := Load(root)
 	if err != nil {
@@ -216,7 +245,7 @@ func TestEnsureEncryptionRulePreservesTemplateExactRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule := apps[0].Config[0]
-	if !rule.Encrypt || rule.Mode != "template" {
+	if !rule.Encrypt {
 		t.Fatalf("template rule = %#v", rule)
 	}
 }
@@ -227,14 +256,12 @@ func TestEnsureEncryptionRuleUpdatesEveryOwningApplication(t *testing.T) {
 		"first.yaml": `- name: first
   config:
     - source: .configs/shared
-      mode: copy
       targets:
         linux: /tmp/first
 `,
 		"second.yaml": `- name: second
   config:
     - source: .configs/shared
-      mode: copy
       targets:
         linux: /tmp/second
 `,
@@ -270,7 +297,7 @@ func TestEnsureEncryptionRuleUpdatesEveryOwningApplication(t *testing.T) {
 		child := app.Config[1]
 		wantTarget := []string{"/tmp/first/secret", "/tmp/second/secret"}[index]
 		if child.Source != ".configs/shared/secret" || !child.Encrypt ||
-			child.Mode != "copy" || child.Targets["linux"] != wantTarget {
+			child.Targets["linux"] != wantTarget {
 			t.Fatalf("%s child rule = %#v", app.Name, child)
 		}
 	}
