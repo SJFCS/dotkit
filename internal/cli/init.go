@@ -52,7 +52,7 @@ func (a *App) commandInit(options initOptions) error {
 		return statErr
 	}
 	if statErr == nil && !info.IsDir() {
-		return fmt.Errorf("%s 已存在且不是目录", root)
+		return fmt.Errorf("%s exists and is not a directory", root)
 	}
 	if a.useInitWizard() {
 		if statErr == nil {
@@ -61,14 +61,14 @@ func (a *App) commandInit(options initOptions) error {
 				return err
 			}
 			if !dotkitRepo && !isGitRepo(root) {
-				return fmt.Errorf("目录 %s 已存在", root)
+				return fmt.Errorf("directory %s already exists", root)
 			}
 		}
 		return a.commandInitTUI(options, root)
 	}
 	if statErr == nil {
 		if !info.IsDir() {
-			return fmt.Errorf("%s 已存在且不是目录", root)
+			return fmt.Errorf("%s exists and is not a directory", root)
 		}
 		dotkitRepo, err := a.isDotkitRepo(root)
 		if err != nil {
@@ -83,16 +83,16 @@ func (a *App) commandInit(options initOptions) error {
 		}
 		if isGitRepo(root) {
 			confirmed, err := a.uiRequiredConfirm(
-				"初始化现有 Git 仓库",
-				"该目录是 Git 仓库但不是 dotkit 仓库，是否继续初始化？",
-				"继续初始化",
-				"取消",
+				"Initialize existing Git repository",
+				"This directory is a Git repository but not a dotkit repository. Continue initialization?",
+				"Continue",
+				"Cancel",
 			)
 			if err != nil {
 				return err
 			}
 			if !confirmed {
-				fmt.Fprintln(a.Stdout, "已取消。")
+				fmt.Fprintln(a.Stdout, "Canceled.")
 				return nil
 			}
 			hostName, err := a.initializeLocal(root, true)
@@ -101,7 +101,7 @@ func (a *App) commandInit(options initOptions) error {
 			}
 			return a.finishInit(root, hostName)
 		}
-		return fmt.Errorf("目录 %s 已存在", root)
+		return fmt.Errorf("directory %s already exists", root)
 	}
 	if mode == "" {
 		mode, err = a.chooseInitMode()
@@ -122,18 +122,18 @@ func (a *App) commandInit(options initOptions) error {
 	}
 	if mode == "git" {
 		if strings.TrimSpace(url) == "" {
-			url, err = a.uiInput("Git 仓库地址", "输入需要克隆并校验的仓库 URL", "", "https://github.com/...")
+			url, err = a.uiInput("Git repository URL", "Enter a repository URL to clone and validate", "", "https://github.com/...")
 			if err != nil {
 				return err
 			}
 			if strings.TrimSpace(url) == "" {
-				return fmt.Errorf("Git 仓库地址不能为空")
+				return fmt.Errorf("Git repository URL cannot be empty")
 			}
 		}
 		if err := a.cloneRepository(url, branch, root); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Stdout, "已拉取 %s 到 %s\n", url, root)
+		fmt.Fprintf(a.Stdout, "Fetched %s to %s\n", url, root)
 		hostName, err := a.writeMachineConfig(root)
 		if err != nil {
 			return err
@@ -145,11 +145,11 @@ func (a *App) commandInit(options initOptions) error {
 
 func (a *App) chooseInitMode() (string, error) {
 	return a.uiSelect(
-		"选择初始化模式",
-		"本地创建新的 dotfile 仓库，或从 Git 仓库拉取现有配置",
+		"Select initialization mode",
+		"Create a new local dotfile repository or fetch an existing config from Git",
 		[]uiOption{
-			{Label: "本地初始化", Value: "local"},
-			{Label: "从 Git 仓库拉取", Value: "git"},
+			{Label: "Local initialization", Value: "local"},
+			{Label: "Fetch from Git", Value: "git"},
 		},
 		0,
 	)
@@ -194,10 +194,10 @@ func (a *App) initializeLocal(root string, existingGit bool) (string, error) {
 			return "", err
 		}
 	}
-	fmt.Fprintf(a.Stdout, "已初始化 %s\n", root)
+	fmt.Fprintf(a.Stdout, "Initialized %s\n", root)
 	fmt.Fprintf(
 		a.Stdout,
-		"配置文件：%s\n主机配置：%s\n加密脚本：%s\n",
+		"Config: %s\nHost config: %s\nEncryption script: %s\n",
 		configPath,
 		hostFile,
 		ageScriptPath,
@@ -207,16 +207,16 @@ func (a *App) initializeLocal(root string, existingGit bool) (string, error) {
 
 func (a *App) writeMachineConfig(root string) (string, error) {
 	confirmed, err := a.uiRequiredConfirm(
-		"写入当前机器配置",
-		"是否为当前机器生成并写入主机声明？",
-		"写入",
-		"跳过",
+		"Write current machine config",
+		"Generate and write a host declaration for this machine?",
+		"Write",
+		"Skip",
 	)
 	if err != nil {
 		return "", err
 	}
 	if !confirmed {
-		fmt.Fprintln(a.Stdout, "未写入机器配置。")
+		fmt.Fprintln(a.Stdout, "Machine config not written.")
 		return "", nil
 	}
 	values, hostData, err := a.collectHostConfig()
@@ -227,7 +227,7 @@ func (a *App) writeMachineConfig(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(a.Stdout, "已写入机器配置：%s\n", hostFile)
+	fmt.Fprintf(a.Stdout, "Wrote machine config: %s\n", hostFile)
 	return values.hostName, nil
 }
 
@@ -324,7 +324,7 @@ func (a *App) cloneRepository(url, branch, root string) error {
 		return err
 	}
 	if !dotkitRepo {
-		return fmt.Errorf("仓库中缺少 .dotkit/config.yaml")
+		return fmt.Errorf("repository is missing .dotkit/config.yaml")
 	}
 	if err := os.Rename(staging, root); err != nil {
 		return err

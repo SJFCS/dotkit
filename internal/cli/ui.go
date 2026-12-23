@@ -67,7 +67,7 @@ func (a *App) tuiAvailable() bool {
 
 func (p *charmPrompt) requireTerminal() error {
 	if !p.app.tuiAvailable() {
-		return errors.New("当前不是交互式终端；请使用命令行参数")
+		return errors.New("not an interactive terminal; use command-line flags")
 	}
 	return nil
 }
@@ -79,7 +79,7 @@ func (p *charmPrompt) runForm(fields ...huh.Field) error {
 		WithOutput(p.app.Stdout)
 	err := form.Run()
 	if errors.Is(err, huh.ErrUserAborted) {
-		return errors.New("操作已取消")
+		return errors.New("operation canceled")
 	}
 	return err
 }
@@ -169,12 +169,12 @@ func (p *charmPrompt) machineInput(detected map[string]string) (machineInput, er
 	}
 	values.hostName = sanitizeAppName(values.username + "-" + values.hostname)
 	fields := []huh.Field{
-		huh.NewInput().Title("用户名").Value(&values.username),
-		huh.NewInput().Title("操作系统").Description("darwin / linux / windows").Value(&values.operatingSystem),
-		huh.NewInput().Title("发行版").Value(&values.distro),
-		huh.NewInput().Title("主机名").Value(&values.hostname),
-		huh.NewInput().Title("架构").Value(&values.architecture),
-		huh.NewInput().Title("主机配置名称").Value(&values.hostName),
+		huh.NewInput().Title("Username").Value(&values.username),
+		huh.NewInput().Title("Operating system").Description("darwin / linux / windows").Value(&values.operatingSystem),
+		huh.NewInput().Title("Distribution").Value(&values.distro),
+		huh.NewInput().Title("Hostname").Value(&values.hostname),
+		huh.NewInput().Title("Architecture").Value(&values.architecture),
+		huh.NewInput().Title("Host config name").Value(&values.hostName),
 	}
 	if err := p.runForm(fields...); err != nil {
 		return machineInput{}, err

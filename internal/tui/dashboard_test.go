@@ -32,7 +32,7 @@ func TestDashboardStartsCollapsedAndUsesDeclarationOrder(t *testing.T) {
 			},
 		},
 	}
-	model := newDashboardModel(DashboardOptions{Title: "应用状态"}, apps, nil)
+	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, apps, nil)
 	model.width = 120
 	model.height = 32
 	model.recalcLayout()
@@ -41,7 +41,7 @@ func TestDashboardStartsCollapsedAndUsesDeclarationOrder(t *testing.T) {
 		t.Fatalf("collapsed rows = %v, want %v", got, want)
 	}
 	view := ansi.Strip(model.View())
-	for _, want := range []string{"▸ nvim", "软件包 …/2", "配置 …/2", "▸ zsh"} {
+	for _, want := range []string{"▸ nvim", "Packages …/2", "Configs …/2", "▸ zsh"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("collapsed view does not contain %q:\n%s", want, view)
 		}
@@ -86,7 +86,7 @@ func TestDashboardRendersHooksInsideExpandedApp(t *testing.T) {
 			{Kind: ItemConfig, Target: "~/.config/nvim", Mode: "symlink", Check: readyCheck()},
 		},
 	}}
-	model := newDashboardModel(DashboardOptions{Title: "应用状态"}, apps, nil)
+	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, apps, nil)
 	model.width = 120
 	model.height = 32
 	model.recalcLayout()
@@ -101,12 +101,12 @@ func TestDashboardRendersHooksInsideExpandedApp(t *testing.T) {
 		t.Fatalf("expanded rows = %v, want %v", got, want)
 	}
 	view := ansi.Strip(model.View())
-	for _, want := range []string{"pre_install", "Hook", "待执行", "软件包 …/1", "配置 …/1"} {
+	for _, want := range []string{"pre_install", "Hook", "Pending", "Packages …/1", "Configs …/1"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("expanded view does not contain %q:\n%s", want, view)
 		}
 	}
-	if strings.Contains(view, "软件包 …/2") || strings.Contains(view, "配置 …/2") {
+	if strings.Contains(view, "Packages …/2") || strings.Contains(view, "Configs …/2") {
 		t.Fatalf("hook was counted as package or config:\n%s", view)
 	}
 
@@ -114,7 +114,7 @@ func TestDashboardRendersHooksInsideExpandedApp(t *testing.T) {
 	model.states[0] = ItemReady
 	model.refreshDetailContent()
 	view = ansi.Strip(model.View())
-	for _, want := range []string{"Hook · pre_install", "命令", "echo pre", "已执行"} {
+	for _, want := range []string{"Hook · pre_install", "Command", "echo pre", "Executed"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("hook detail does not contain %q:\n%s", want, view)
 		}
@@ -129,7 +129,7 @@ func TestDashboardUsesRecordedHookStateAsInitialStatus(t *testing.T) {
 			{Kind: ItemHook, Name: "post_install"},
 		},
 	}}
-	model := newDashboardModel(DashboardOptions{Title: "应用状态"}, apps, nil)
+	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, apps, nil)
 	if model.states[0] != ItemReady {
 		t.Fatalf("recorded hook state = %v, want ready", model.states[0])
 	}
@@ -149,7 +149,7 @@ func TestDashboardChecksUpdateCountsAndGateExecution(t *testing.T) {
 			{Kind: ItemConfig, Name: "~/.config/nvim/init.lua", Mode: "copy", Encrypted: true, Check: pendingCheck()},
 		},
 	}}
-	model := newDashboardModel(DashboardOptions{Title: "应用状态"}, apps, func(
+	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, apps, func(
 		ctx context.Context,
 		api DashboardExecAPI,
 	) error {
@@ -171,7 +171,7 @@ func TestDashboardChecksUpdateCountsAndGateExecution(t *testing.T) {
 		t.Fatalf("enter before checks finished changed phase=%v started=%v", model.phase, started)
 	}
 	view := ansi.Strip(model.View())
-	if !strings.Contains(view, "软件包 1/2") || !strings.Contains(view, "配置 …/2") {
+	if !strings.Contains(view, "Packages 1/2") || !strings.Contains(view, "Configs …/2") {
 		t.Fatalf("partially checked summary exposed misleading counts:\n%s", view)
 	}
 
@@ -182,18 +182,18 @@ func TestDashboardChecksUpdateCountsAndGateExecution(t *testing.T) {
 	model.expandAll()
 	view = ansi.Strip(model.View())
 	for _, want := range []string{
-		"软件包 1/2",
-		"配置 1/2",
-		"● 已安装",
-		"○ 未安装",
-		"● 已同步",
-		"○ 待同步",
+		"Packages 1/2",
+		"Configs 1/2",
+		"● Installed",
+		"○ Not installed",
+		"● Synced",
+		"○ Pending",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("completed view does not contain %q:\n%s", want, view)
 		}
 	}
-	for _, forbidden := range []string{"登记", "包引用", "brew:neovim", "package_observe"} {
+	for _, forbidden := range []string{"PackageRef", "brew:neovim", "package_observe"} {
 		if strings.Contains(view, forbidden) {
 			t.Fatalf("view contains internal term %q:\n%s", forbidden, view)
 		}
@@ -276,10 +276,10 @@ func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
 	for _, want := range []string{
 		displayInit,
 		"copy \uf13e",
-		"○ 待同步",
+		"○ Pending",
 		"neovim",
 		"brew",
-		"● 已安装",
+		"● Installed",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view does not contain %q:\n%s", want, view)
@@ -293,11 +293,11 @@ func TestDashboardRendersDeclaredColumnsAndLock(t *testing.T) {
 	}
 
 	packageLine := lineContaining(view, "neovim")
-	if !orderedIndexes(packageLine, "neovim", "brew", "已安装") {
+	if !orderedIndexes(packageLine, "neovim", "brew", "Installed") {
 		t.Fatalf("package columns are not ordered name/manager/state: %q", packageLine)
 	}
 	configLine := lineContaining(view, "init.lua")
-	if !orderedIndexes(configLine, "init.lua", "copy", "待同步") {
+	if !orderedIndexes(configLine, "init.lua", "copy", "Pending") {
 		t.Fatalf("config columns are not ordered path/mode/state: %q", configLine)
 	}
 }
@@ -320,7 +320,7 @@ func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
 			SourcePath:     source,
 			Excludes:       []string{"cache", "tmp"},
 			Permissions:    "0640",
-			Note:           "目录配置",
+			Note:           "Directory config",
 		}},
 	}}
 	model := newDashboardModel(DashboardOptions{}, apps, nil)
@@ -332,14 +332,14 @@ func TestDashboardDetailShowsSourcePathsAndEncryptedFiles(t *testing.T) {
 
 	view := ansi.Strip(model.View())
 	for _, want := range []string{
-		"配置 · " + displayTarget,
+		"Config · " + displayTarget,
 		".configs/nvim",
 		source,
 		target,
-		"init.lua、secrets/token",
-		"cache、tmp",
+		"init.lua, secrets/token",
+		"cache, tmp",
 		"0640",
-		"加密",
+		"Encrypted",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("detail view does not contain %q:\n%s", want, view)
@@ -358,13 +358,13 @@ func TestDashboardShowsLogsForRunningItem(t *testing.T) {
 	model.phase = dashboardRunning
 	model.recalcLayout()
 	model.Update(itemStateMsg{item: 0, state: ItemRunning})
-	model.Update(logLineMsg{item: 0, line: "正在安装 neovim"})
+	model.Update(logLineMsg{item: 0, line: "Installing neovim"})
 	if model.selectedItem() != 0 {
 		t.Fatalf("running item selection = %d, want 0", model.selectedItem())
 	}
 
 	view := ansi.Strip(model.View())
-	for _, want := range []string{"日志 · neovim", "安装中", "正在安装 neovim"} {
+	for _, want := range []string{"Log · neovim", "Installing", "Installing neovim"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("running view does not contain %q:\n%s", want, view)
 		}
@@ -389,13 +389,13 @@ func TestDashboardShowsCheckFailure(t *testing.T) {
 	model.recalcLayout()
 	model.Update(itemCheckDoneMsg{
 		item:   0,
-		result: CheckResult{Err: errors.New("installed 命令退出码 2")},
+		result: CheckResult{Err: errors.New("installed command exited with code 2")},
 	})
 	model.expandAll()
 	model.handleKey(tea.KeyMsg{Type: tea.KeyDown})
 
 	view := ansi.Strip(model.View())
-	for _, want := range []string{"✕ 检测失败", "installed 命令退出码 2"} {
+	for _, want := range []string{"✕ Check failed", "installed command exited with code 2"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("failed check view does not contain %q:\n%s", want, view)
 		}
@@ -406,7 +406,7 @@ func TestDashboardShowsCheckFailure(t *testing.T) {
 }
 
 func TestDashboardFooterKeepsPrimaryActionsAtEightyColumns(t *testing.T) {
-	model := newDashboardModel(DashboardOptions{Title: "应用状态"}, []PlanApp{{
+	model := newDashboardModel(DashboardOptions{Title: "Apply status"}, []PlanApp{{
 		Name:  "demo",
 		Items: []PlanItem{{Kind: ItemPackage, Name: "neovim", Manager: "brew"}},
 	}}, nil)
@@ -415,7 +415,7 @@ func TestDashboardFooterKeepsPrimaryActionsAtEightyColumns(t *testing.T) {
 	model.recalcLayout()
 	lines := strings.Split(ansi.Strip(model.View()), "\n")
 	footer := lines[len(lines)-1]
-	for _, want := range []string{"PgDn", "详情", "enter", "执行", "esc/q", "取消"} {
+	for _, want := range []string{"PgDn", "Details", "enter", "Run", "esc/q", "Cancel"} {
 		if !strings.Contains(footer, want) {
 			t.Fatalf("80-column footer lost %q: %q", want, footer)
 		}

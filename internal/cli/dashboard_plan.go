@@ -28,7 +28,7 @@ func (a *App) buildApplyDashboardInventory(
 	if checkpoint != nil {
 		inventory.checkpointAppIndex = len(inventory.apps)
 		inventory.appendApp(
-			"主机级",
+			"Host",
 			[]tui.PlanItem{checkpointDashboardItem(checkpoint)},
 			[]dashboardItemRef{{}},
 		)
@@ -70,7 +70,7 @@ func (a *App) buildApplyDashboardInventory(
 					)
 					note := ""
 					if _, ok := packages.InstalledCheckCommand(packageSelection, declaration); !ok {
-						note = "未配置安装检测命令，执行时将直接安装"
+						note = "No install check command configured; install will run directly"
 					}
 					item := tui.PlanItem{
 						Kind:    tui.ItemPackage,
@@ -286,7 +286,7 @@ func (a *App) buildUnapplyDashboardInventory(
 	if checkpoint != nil {
 		inventory.checkpointAppIndex = len(inventory.apps)
 		inventory.appendApp(
-			"检查点恢复",
+			"Checkpoint recovery",
 			[]tui.PlanItem{checkpointDashboardItem(checkpoint)},
 			[]dashboardItemRef{{}},
 		)
@@ -400,7 +400,7 @@ func (a *App) buildUnapplyDashboardInventory(
 		}
 		appName := strings.TrimSpace(operation.App)
 		if appName == "" {
-			appName = "主机级"
+			appName = "Host"
 		}
 		if _, exists := leftoverItems[appName]; !exists {
 			leftoverOrder = append(leftoverOrder, appName)
@@ -445,11 +445,11 @@ func unapplyDashboardItem(
 				permissions = record.Permissions
 			}
 		}
-		note := "移除 dotkit 管理的目标"
+		note := "Remove target managed by dotkit"
 		if operation.Backup != "" {
-			note = "从部署前备份恢复"
+			note = "Restore from pre-deploy backup"
 		} else if operation.Force {
-			note = "先备份当前内容，再移除目标"
+			note = "Back up current content before removing the target"
 		}
 		return tui.PlanItem{
 			Kind:        tui.ItemConfig,
@@ -460,10 +460,10 @@ func unapplyDashboardItem(
 			Permissions: permissions,
 			Note:        note,
 			Labels: tui.ItemLabels{
-				Ready:   "已恢复",
-				Pending: "待恢复",
-				Running: "恢复中",
-				Failed:  "恢复失败",
+				Ready:   "Restored",
+				Pending: "Pending",
+				Running: "Restoring",
+				Failed:  "Restore failed",
 			},
 		}, true
 	case planner.PackageUninstall:
@@ -472,12 +472,12 @@ func unapplyDashboardItem(
 			Name:    operation.Package,
 			Manager: operation.Manager,
 			Args:    append([]string(nil), operation.Args...),
-			Note:    "卸载所选应用声明的软件包",
+			Note:    "Uninstall packages declared by the selected apps",
 			Labels: tui.ItemLabels{
-				Ready:   "已卸载",
-				Pending: "待卸载",
-				Running: "卸载中",
-				Failed:  "卸载失败",
+				Ready:   "Uninstalled",
+				Pending: "Pending",
+				Running: "Uninstalling",
+				Failed:  "Uninstall failed",
 			},
 		}, true
 	case planner.PackageRelease:
@@ -485,12 +485,12 @@ func unapplyDashboardItem(
 			Kind:    tui.ItemPackage,
 			Name:    operation.Package,
 			Manager: operation.Manager,
-			Note:    "仍被其他主机或应用引用，不卸载，只移除本机管理记录",
+			Note:    "Still referenced by another host or app; keep installed and remove only the local management record",
 			Labels: tui.ItemLabels{
-				Ready:   "已解除管理",
-				Pending: "待解除管理",
-				Running: "解除管理中",
-				Failed:  "解除失败",
+				Ready:   "Released",
+				Pending: "Pending",
+				Running: "Releasing",
+				Failed:  "Release failed",
 			},
 		}, true
 	case planner.Hook:
@@ -508,13 +508,13 @@ func unapplyConfigPlaceholder(
 	target string,
 ) tui.PlanItem {
 	mode := config.EffectiveRuleMode(cfg, rule)
-	ready := "已恢复"
-	note := "没有需要恢复的 dotkit 部署记录"
+	ready := "Restored"
+	note := "No dotkit deployment record to restore"
 	if store != nil {
 		if record := store.Data.Files[target]; record != nil &&
 			len(record.Owners) > 0 && !state.HasOwner(record.Owners, owner) {
-			ready = "已保留"
-			note = "目标仍由其他主机或应用管理，本机无需恢复"
+			ready = "Kept"
+			note = "Target is still managed by another host or app; no restore needed"
 		}
 	}
 	return tui.PlanItem{
@@ -530,9 +530,9 @@ func unapplyConfigPlaceholder(
 		InitiallyReady: true,
 		Labels: tui.ItemLabels{
 			Ready:   ready,
-			Pending: "待恢复",
-			Running: "恢复中",
-			Failed:  "恢复失败",
+			Pending: "Pending",
+			Running: "Restoring",
+			Failed:  "Restore failed",
 		},
 	}
 }
@@ -542,14 +542,14 @@ func unapplyPackagePlaceholder(
 	owner, manager string,
 	declaration config.PackageDecl,
 ) tui.PlanItem {
-	ready := "已卸载"
-	note := "没有需要卸载的本机软件包记录"
+	ready := "Uninstalled"
+	note := "No local package record to uninstall"
 	if store != nil {
 		key := state.PackageKey(manager, declaration.Package)
 		if record := store.Data.Packages[key]; record != nil &&
 			len(record.Owners) > 0 && !state.HasOwner(record.Owners, owner) {
-			ready = "已保留"
-			note = "仍由其他主机或应用管理，本机无需卸载"
+			ready = "Kept"
+			note = "Still managed by another host or app; no uninstall needed"
 		}
 	}
 	return tui.PlanItem{
@@ -561,9 +561,9 @@ func unapplyPackagePlaceholder(
 		InitiallyReady: true,
 		Labels: tui.ItemLabels{
 			Ready:   ready,
-			Pending: "待卸载",
-			Running: "卸载中",
-			Failed:  "卸载失败",
+			Pending: "Pending",
+			Running: "Uninstalling",
+			Failed:  "Uninstall failed",
 		},
 	}
 }
@@ -578,10 +578,10 @@ func hookDashboardItem(operation planner.Operation, store *state.Store) tui.Plan
 		Name:    operation.HookPhase,
 		Command: command,
 		Labels: tui.ItemLabels{
-			Ready:   "已执行",
-			Pending: "待执行",
-			Running: "执行中",
-			Failed:  "执行失败",
+			Ready:   "Executed",
+			Pending: "Pending",
+			Running: "Running",
+			Failed:  "Failed",
 		},
 	}
 	if store != nil {
@@ -589,10 +589,10 @@ func hookDashboardItem(operation planner.Operation, store *state.Store) tui.Plan
 			if record.Succeeded {
 				item.InitiallyReady = true
 				if record.ExecutedAt != "" {
-					item.Note = "上次执行：" + record.ExecutedAt
+					item.Note = "Last run: " + record.ExecutedAt
 				}
 			} else if record.Error != "" {
-				item.Note = "上次执行失败：" + record.Error
+				item.Note = "Last run failed: " + record.Error
 			}
 		}
 	}

@@ -37,7 +37,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 		if result.ExistingDotkit {
 			if result.WriteMachine {
 				values := machineInputFromTUI(result.Machine)
-				if err := runInitStep(progress, "写入本机 host 配置", func() error {
+				if err := runInitStep(progress, "Write local host config", func() error {
 					_, err := a.writeHostFile(root, values)
 					return err
 				}); err != nil {
@@ -45,7 +45,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 				}
 				resolvedHost = values.hostName
 			}
-			return runInitStep(progress, "写入全局 workdir", func() error {
+			return runInitStep(progress, "Write global workdir", func() error {
 				host, err := a.finishInitWith(root, resolvedHost, true, io.Discard)
 				if err == nil {
 					resolvedHost = host
@@ -54,14 +54,14 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 			})
 		}
 		if result.Mode == "git" && !result.ExistingGit {
-			if err := runInitStep(progress, "克隆 Git 仓库", func() error {
+			if err := runInitStep(progress, "Clone Git repository", func() error {
 				return a.cloneRepository(result.URL, result.Branch, root)
 			}); err != nil {
 				return err
 			}
 			if result.WriteMachine {
 				values := machineInputFromTUI(result.Machine)
-				if err := runInitStep(progress, "写入本机 host 配置", func() error {
+				if err := runInitStep(progress, "Write local host config", func() error {
 					_, err := a.writeHostFile(root, values)
 					return err
 				}); err != nil {
@@ -69,7 +69,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 				}
 				resolvedHost = values.hostName
 			}
-			return runInitStep(progress, "写入全局 workdir", func() error {
+			return runInitStep(progress, "Write global workdir", func() error {
 				host, err := a.finishInitWith(root, resolvedHost, true, io.Discard)
 				if err == nil {
 					resolvedHost = host
@@ -82,12 +82,12 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 			label string
 			run   func() error
 		}{
-			{label: "创建仓库目录", run: func() error { return a.ensureInitDirs(root) }},
-			{label: "写入 .dotkit/config.yaml", run: func() error {
+			{label: "Create repository directory", run: func() error { return a.ensureInitDirs(root) }},
+			{label: "Write .dotkit/config.yaml", run: func() error {
 				_, err := a.writeInitConfig(root)
 				return err
 			}},
-			{label: "写入加密脚本 age.sh", run: func() error {
+			{label: "Write age.sh encryption script", run: func() error {
 				_, err := a.writeInitAgeScript(root)
 				return err
 			}},
@@ -98,7 +98,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 				label string
 				run   func() error
 			}{
-				label: "写入本机 host 配置",
+				label: "Write local host config",
 				run: func() error {
 					_, err := a.writeHostFile(root, values)
 					return err
@@ -110,7 +110,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 			label string
 			run   func() error
 		}{
-			label: "更新 .gitignore",
+			label: "Update .gitignore",
 			run:   func() error { return a.ensureGitignore(root) },
 		})
 		if !result.ExistingGit {
@@ -118,7 +118,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 				label string
 				run   func() error
 			}{
-				label: "初始化 Git 仓库",
+				label: "Initialize Git repository",
 				run:   func() error { return runGit(root, "init") },
 			})
 		}
@@ -126,7 +126,7 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 			label string
 			run   func() error
 		}{
-			label: "写入全局 workdir",
+			label: "Write global workdir",
 			run: func() error {
 				host, err := a.finishInitWith(root, resolvedHost, true, io.Discard)
 				if err == nil {
@@ -145,20 +145,20 @@ func (a *App) commandInitTUI(options initOptions, initialRoot string) error {
 
 	result, err := a.runInitWizard(a.context(), wizardOptions, executor)
 	if errors.Is(err, tui.ErrCanceled) {
-		fmt.Fprintln(a.Stdout, "已取消。")
+		fmt.Fprintln(a.Stdout, "Canceled.")
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Stdout, "初始化成功：%s\n", result.Directory)
+	fmt.Fprintf(a.Stdout, "Initialized %s\n", result.Directory)
 	path, err := config.GlobalConfigPath()
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Stdout, "已将 %s 写入全局 workdir：%s\n", result.Directory, path)
+	fmt.Fprintf(a.Stdout, "Wrote %s to global workdir: %s\n", result.Directory, path)
 	if resolvedHost != "" {
-		fmt.Fprintf(a.Stdout, "本机 host：%s\n", resolvedHost)
+		fmt.Fprintf(a.Stdout, "Local host: %s\n", resolvedHost)
 	}
 	return nil
 }
@@ -189,7 +189,7 @@ func (a *App) inspectInitDirectory(path string) (tui.DirectoryInfo, error) {
 		return tui.DirectoryInfo{
 			Path:    absolute,
 			State:   tui.DirectoryInvalid,
-			Message: fmt.Sprintf("%s 已存在且不是目录", absolute),
+			Message: fmt.Sprintf("%s exists and is not a directory", absolute),
 		}, nil
 	}
 	dotkitRepo, err := a.isDotkitRepo(absolute)

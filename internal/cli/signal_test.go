@@ -102,7 +102,7 @@ config:
 	case <-time.After(5 * time.Second):
 		t.Fatal("dotkit did not stop after SIGINT")
 	}
-	if !strings.Contains(stderr.String(), "操作已取消") {
+	if !strings.Contains(stderr.String(), "operation canceled") {
 		t.Fatalf("cancellation message missing: %s", stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(root, ".dotkit", ".state", "lock")); !os.IsNotExist(err) {
@@ -113,7 +113,7 @@ config:
 	if code != 0 {
 		t.Fatalf("retry failed after cancellation: %s", retryErr)
 	}
-	if !strings.Contains(retryOut, "软件包安装") {
+	if !strings.Contains(retryOut, "Package install") {
 		t.Fatalf("retry did not plan the interrupted package again:\n%s", retryOut)
 	}
 }

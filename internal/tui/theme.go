@@ -165,6 +165,9 @@ func (t Theme) RenderFooter(width int, hints ...KeyHint) string {
 	for _, hint := range hints {
 		parts = append(parts, t.Key.Render(" "+hint.Key+" ")+" "+t.KeyHint.Render(hint.Label))
 	}
+	for len(parts) > 1 && width > 0 && ansi.StringWidth(strings.Join(parts, "  ")) > width {
+		parts = parts[1:]
+	}
 	line := strings.Join(parts, "  ")
 	if width > 0 {
 		line = ansi.Truncate(line, width, "…")

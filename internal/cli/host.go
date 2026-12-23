@@ -34,18 +34,18 @@ func (a *App) resolveLocalHost(cfg *config.Config, preferred string) (*config.Ho
 		}
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("没有与当前机器匹配的 host；请运行 dotkit init 写入本机机器配置")
+		return nil, fmt.Errorf("no host matches this machine; run dotkit init to write a local machine config")
 	}
 	if len(matches) > 1 {
 		names := make([]string, 0, len(matches))
 		for _, host := range matches {
 			names = append(names, host.Name)
 		}
-		return nil, fmt.Errorf("当前机器匹配多个 host（%s）；请运行 dotkit init 指定本机 host", strings.Join(names, ", "))
+		return nil, fmt.Errorf("multiple hosts match this machine (%s); run dotkit init to select the local host", strings.Join(names, ", "))
 	}
 	host := matches[0]
 	if err := config.SetGlobalHost(host.Name); err != nil {
-		return nil, fmt.Errorf("写入全局 host 名称: %w", err)
+		return nil, fmt.Errorf("write global host name: %w", err)
 	}
 	return host, nil
 }
@@ -57,12 +57,12 @@ func findLocalHost(hosts []*config.Host, name string) (*config.Host, error) {
 			continue
 		}
 		if found != nil {
-			return nil, fmt.Errorf("host %q 在仓库中声明了多次", name)
+			return nil, fmt.Errorf("host %q is declared more than once in the repository", name)
 		}
 		found = host
 	}
 	if found == nil {
-		return nil, fmt.Errorf("全局配置中的 host %q 在当前仓库中不存在；请运行 dotkit init", name)
+		return nil, fmt.Errorf("host %q from global config does not exist in this repository; run dotkit init", name)
 	}
 	return found, nil
 }

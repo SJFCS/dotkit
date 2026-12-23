@@ -64,7 +64,7 @@ func (a *App) commandApply(options applyFlags) error {
 		return nil
 	}
 	if checkpoint != nil {
-		fmt.Fprintf(a.Stdout, "存在待恢复检查点：%s -> %s\n", checkpoint.Operation, checkpoint.Target)
+		fmt.Fprintf(a.Stdout, "Pending recovery checkpoint: %s -> %s\n", checkpoint.Operation, checkpoint.Target)
 	}
 	plan.Print(a.Stdout)
 	if options.dryRun {
@@ -72,16 +72,16 @@ func (a *App) commandApply(options applyFlags) error {
 	}
 	if !options.yes {
 		confirmed, err := a.uiConfirm(
-			"执行以上计划？",
-			"确认后将修改目标文件并执行计划中的操作",
-			"执行",
-			"取消",
+			"Run the plan above?",
+			"This will modify target files and execute the planned operations",
+			"Run",
+			"Cancel",
 		)
 		if err != nil {
 			return err
 		}
 		if !confirmed {
-			fmt.Fprintln(a.Stdout, "已取消。")
+			fmt.Fprintln(a.Stdout, "Canceled.")
 			return nil
 		}
 	}
@@ -123,7 +123,7 @@ func (a *App) commandApplyDashboard(
 		return err
 	}
 	dashboardOptions := tui.DashboardOptions{
-		Title:     "应用状态",
+		Title:     "Apply status",
 		Hosts:     []string{selection.Label},
 		Preview:   options.dryRun,
 		AutoStart: options.yes,
@@ -366,7 +366,7 @@ func deployOperation(
 	return planner.Operation{
 		ID:             planner.StableID(planner.Deploy, ruleID),
 		Kind:           planner.Deploy,
-		Description:    fmt.Sprintf("部署 %s -> %s (%s)", source, target, mode),
+		Description:    fmt.Sprintf("Deploy %s -> %s (%s)", source, target, mode),
 		Host:           owner,
 		App:            app.Name,
 		Source:         rule.Source,
@@ -417,7 +417,7 @@ func (a *App) packageInstallOperations(
 			operations = append(operations, planner.Operation{
 				ID:           planner.StableID(planner.PackageObserve, key),
 				Kind:         planner.PackageObserve,
-				Description:  fmt.Sprintf("记录已安装软件包 %s（%s）", declaration.Package, selection.Manager),
+				Description:  fmt.Sprintf("Record installed package %s (%s)", declaration.Package, selection.Manager),
 				Host:         owner,
 				App:          app.Name,
 				Manager:      selection.Manager,
@@ -434,7 +434,7 @@ func (a *App) packageInstallOperations(
 			operations = append(operations, planner.Operation{
 				ID:          planner.StableID(planner.PackageInstall, key),
 				Kind:        planner.PackageInstall,
-				Description: fmt.Sprintf("安装软件包 %s（%s）", declaration.Package, selection.Manager),
+				Description: fmt.Sprintf("Install package %s (%s)", declaration.Package, selection.Manager),
 				Host:        owner,
 				App:         app.Name,
 				Manager:     selection.Manager,
@@ -450,7 +450,7 @@ func (a *App) packageInstallOperations(
 			operations = append(operations, planner.Operation{
 				ID:           planner.StableID(planner.PackageInstall, key),
 				Kind:         planner.PackageInstall,
-				Description:  fmt.Sprintf("执行安装软件包 %s（%s，状态未知）", declaration.Package, selection.Manager),
+				Description:  fmt.Sprintf("Install package %s (%s, status unknown)", declaration.Package, selection.Manager),
 				Host:         owner,
 				App:          app.Name,
 				Manager:      selection.Manager,
@@ -482,7 +482,7 @@ func (a *App) hookOperations(
 		operations = append(operations, planner.Operation{
 			ID:            planner.StableID(planner.Hook, key),
 			Kind:          planner.Hook,
-			Description:   fmt.Sprintf("执行 %s Hook：%s", phase, hook.Run),
+			Description:   fmt.Sprintf("Run %s hook: %s", phase, hook.Run),
 			Host:          owner,
 			App:           app.Name,
 			HookPhase:     phase,
@@ -615,7 +615,7 @@ func (a *App) executeHookOperation(
 		return "", err
 	}
 	if err != nil {
-		warning := fmt.Sprintf("警告：%v（continue_on_error 已开启）", err)
+		warning := fmt.Sprintf("Warning: %v (continue_on_error is enabled)", err)
 		fmt.Fprintln(errOut, warning)
 		if recordErr != nil {
 			return warning, fmt.Errorf("record hook state: %w", recordErr)

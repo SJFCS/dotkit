@@ -1,0 +1,17 @@
+- name: example-base
+  metadata:
+    category: dependency
+    groups: [example-dependency]
+    tags: [base]
+    description: Dependency application pulled in by example-app
+  depends: []
+  packages: []
+  config:
+    - source: .configs/example-base
+      mode: copy
+      permissions: "0644"
+      targets:
+        windows: "${LOCALAPPDATA}/example-base"
+        darwin: "~/Library/Application Support/example-base"
+        linux: "~/.config/example-base"
+  hooks: {}

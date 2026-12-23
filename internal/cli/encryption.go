@@ -52,15 +52,15 @@ func (a *App) commandEncryptDecrypt(action string, options encryptionOptions, in
 	}
 	if len(selected) == 0 {
 		if action == "encrypt" {
-			fmt.Fprintln(a.Stdout, "没有需要加密的明文文件（密文会跳过）。")
+			fmt.Fprintln(a.Stdout, "No plaintext files need encryption; encrypted files are skipped.")
 		} else {
-			fmt.Fprintln(a.Stdout, "没有需要解密的密文文件（明文会跳过）。")
+			fmt.Fprintln(a.Stdout, "No encrypted files need decryption; plaintext files are skipped.")
 		}
 		return nil
 	}
 	for _, target := range selected {
 		if action == "encrypt" && target.Encrypted {
-			fmt.Fprintf(a.Stdout, "已是密文，跳过加密：%s\n", target.Path)
+			fmt.Fprintf(a.Stdout, "Already encrypted; skipping: %s\n", target.Path)
 		} else {
 			fmt.Fprintf(a.Stdout, "%s %s\n", encryptionVerb(action), target.Path)
 		}
@@ -160,7 +160,7 @@ func (a *App) encryptionTargets(
 
 func encryptionVerb(action string) string {
 	if action == "decrypt" {
-		return "解密"
+		return "Decrypt"
 	}
-	return "加密"
+	return "Encrypt"
 }

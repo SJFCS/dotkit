@@ -123,13 +123,13 @@ func (a *App) commandAdd(options addOptions, source string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Stdout, "已登记应用 %s：%s\n", appName, appFile)
+	fmt.Fprintf(a.Stdout, "Registered app %s: %s\n", appName, appFile)
 	fmt.Fprintf(a.Stdout, "  source: %s\n  target: %s\n  mode: %s\n", repoSource, targetPath, options.mode)
 	if options.permissions != "" {
 		fmt.Fprintf(a.Stdout, "  permissions: %s\n", options.permissions)
 	}
 	if hostChanged {
-		fmt.Fprintf(a.Stdout, "已加入本机 host %s：%s\n", localHost.Name, localHost.File)
+		fmt.Fprintf(a.Stdout, "Added to local host %s: %s\n", localHost.Name, localHost.File)
 	}
 	if !options.replace {
 		return nil
@@ -149,7 +149,7 @@ func (a *App) commandAdd(options addOptions, source string) error {
 		operation := planner.Operation{
 			ID:          planner.StableID(planner.Deploy, planner.RuleID(appName, 0, repoSource, targetPath, mode)),
 			Kind:        planner.Deploy,
-			Description: fmt.Sprintf("部署 %s -> %s (%s)", repoSource, targetPath, mode),
+			Description: fmt.Sprintf("Deploy %s -> %s (%s)", repoSource, targetPath, mode),
 			Host:        owner,
 			App:         appName,
 			Source:      rule.Source,
@@ -165,12 +165,12 @@ func (a *App) commandAdd(options addOptions, source string) error {
 func (a *App) resolveAddConflict(strategy, repoSource string) (string, error) {
 	if strategy == "" || strategy == "prompt" {
 		answer, err := a.uiSelect(
-			"仓库路径已存在",
+			"Repository path already exists",
 			repoSource,
 			[]uiOption{
-				{Label: "覆盖现有文件", Value: "overwrite"},
-				{Label: "使用新名称，保留两者", Value: "rename"},
-				{Label: "取消", Value: "cancel"},
+				{Label: "Overwrite existing file", Value: "overwrite"},
+				{Label: "Use a new name and keep both", Value: "rename"},
+				{Label: "Cancel", Value: "cancel"},
 			},
 			2,
 		)
@@ -180,9 +180,9 @@ func (a *App) resolveAddConflict(strategy, repoSource string) (string, error) {
 		strategy = answer
 	}
 	switch strategy {
-	case "overwrite", "o", "覆盖":
+	case "overwrite", "o":
 		return "overwrite", nil
-	case "rename", "r", "改名":
+	case "rename", "r":
 		return "rename", nil
 	case "cancel", "c", "":
 		return "", fmt.Errorf("add cancelled")

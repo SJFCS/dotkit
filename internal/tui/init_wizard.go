@@ -251,13 +251,13 @@ func newInitWizardModel(options InitOptions, executor InitExecutor) *initWizardM
 	)
 	model.directoryInput = model.newInput("~/.dotfile", model.directory)
 	model.urlInput = model.newInput("https://github.com/...", model.url)
-	model.branchInput = model.newInput("默认分支", model.branch)
-	model.usernameInput = model.newInput("用户名", model.machine.Username)
+	model.branchInput = model.newInput("default branch", model.branch)
+	model.usernameInput = model.newInput("username", model.machine.Username)
 	model.osInput = model.newInput("darwin / linux / windows", model.machine.OperatingSystem)
-	model.distroInput = model.newInput("发行版", model.machine.Distro)
-	model.hostnameInput = model.newInput("主机名", model.machine.Hostname)
+	model.distroInput = model.newInput("distribution", model.machine.Distro)
+	model.hostnameInput = model.newInput("hostname", model.machine.Hostname)
 	model.archInput = model.newInput("arm64 / amd64", model.machine.Architecture)
-	model.hostNameInput = model.newInput("主机配置名称", model.machine.HostName)
+	model.hostNameInput = model.newInput("host config name", model.machine.HostName)
 
 	if options.Inspect != nil && strings.TrimSpace(model.directory) != "" {
 		if info, err := options.Inspect(model.directory); err == nil {
@@ -464,7 +464,7 @@ func (m *initWizardModel) handleEnter() (tea.Model, tea.Cmd) {
 	case initStepGit:
 		if m.focus == 0 {
 			if strings.TrimSpace(m.urlInput.Value()) == "" {
-				m.errText = "Git 仓库地址不能为空"
+				m.errText = "Git repository URL cannot be empty"
 				return m, nil
 			}
 			m.url = strings.TrimSpace(m.urlInput.Value())
@@ -501,7 +501,7 @@ func (m *initWizardModel) handleEnter() (tea.Model, tea.Cmd) {
 func (m *initWizardModel) commitLocation() error {
 	path := strings.TrimSpace(m.directoryInput.Value())
 	if path == "" {
-		return errors.New("仓库目录不能为空")
+		return errors.New("Repository directory cannot be empty")
 	}
 	info, err := m.inspect(path)
 	if err != nil {
@@ -514,12 +514,12 @@ func (m *initWizardModel) commitLocation() error {
 	m.directoryInput.SetValue(m.directory)
 	switch info.State {
 	case DirectoryPlain:
-		return errors.New("目录已存在且不是 dotkit 仓库")
+		return errors.New("Directory exists but is not a dotkit repository")
 	case DirectoryInvalid:
 		if strings.TrimSpace(info.Message) != "" {
 			return errors.New(info.Message)
 		}
-		return errors.New("仓库目录无效")
+		return errors.New("Invalid repository directory")
 	}
 	m.applyInspection(info)
 	m.rebuildSteps()
@@ -561,15 +561,15 @@ func (m *initWizardModel) commitMachine() error {
 	values := m.machineValues()
 	switch {
 	case strings.TrimSpace(values.Username) == "":
-		return errors.New("用户名不能为空")
+		return errors.New("Username cannot be empty")
 	case strings.TrimSpace(values.OperatingSystem) == "":
-		return errors.New("操作系统不能为空")
+		return errors.New("Operating system cannot be empty")
 	case strings.TrimSpace(values.Hostname) == "":
-		return errors.New("主机名不能为空")
+		return errors.New("Hostname cannot be empty")
 	case strings.TrimSpace(values.Architecture) == "":
-		return errors.New("架构不能为空")
+		return errors.New("Architecture cannot be empty")
 	case strings.TrimSpace(values.HostName) == "":
-		return errors.New("主机配置名称不能为空")
+		return errors.New("Host config name cannot be empty")
 	}
 	m.machine = values
 	return nil
@@ -841,13 +841,13 @@ func (m *initWizardModel) setMode(mode string) {
 
 func (m *initWizardModel) rebuildSteps() {
 	order := []initStepKind{initStepLocation}
-	names := []string{"仓库"}
+	names := []string{"Repo"}
 	if !m.existingDotkit && !m.existingGit && m.mode == "git" {
 		order = append(order, initStepGit)
 		names = append(names, "Git")
 	}
 	order = append(order, initStepMachine, initStepSummary)
-	names = append(names, "本机", "确认")
+	names = append(names, "Machine", "Confirm")
 	m.stepOrder = order
 	m.stepNames = names
 	if m.step >= len(order) {
@@ -862,15 +862,15 @@ func (m *initWizardModel) phaseBadge() string {
 	switch m.phase {
 	case initPhaseRunning:
 		if m.canceling {
-			return "取消中"
+			return "Canceling"
 		}
-		return "初始化中"
+		return "Initializing"
 	case initPhaseSuccess:
-		return "完成"
+		return "Done"
 	case initPhaseFailed:
-		return "失败"
+		return "Failed"
 	default:
-		return "向导"
+		return "Wizard"
 	}
 }
 
@@ -918,7 +918,7 @@ func (m *initWizardModel) renderCard(width, height int) string {
 		return m.theme.CardBox(title, body, width, height, border)
 	case initPhaseSuccess:
 		return m.theme.CardBox(
-			"初始化完成",
+			"Initialization complete",
 			m.renderProgressBody(innerWidth, innerHeight),
 			width,
 			height,
@@ -926,16 +926,16 @@ func (m *initWizardModel) renderCard(width, height int) string {
 		)
 	case initPhaseFailed:
 		return m.theme.CardBox(
-			"初始化失败",
+			"Initialization failed",
 			m.renderProgressBody(innerWidth, innerHeight),
 			width,
 			height,
 			m.theme.Palette.Error,
 		)
 	default:
-		title := "初始化进度"
+		title := "Initialization progress"
 		if m.canceling {
-			title = "正在取消"
+			title = "Canceling"
 		}
 		return m.theme.CardBox(
 			title,
@@ -950,13 +950,13 @@ func (m *initWizardModel) renderCard(width, height int) string {
 func (m *initWizardModel) editingTitle() (string, lipgloss.AdaptiveColor) {
 	switch m.currentStep() {
 	case initStepLocation:
-		return "仓库位置", m.theme.Palette.BorderFocus
+		return "Repository location", m.theme.Palette.BorderFocus
 	case initStepGit:
-		return "Git 仓库", m.theme.Palette.BorderFocus
+		return "Git repository", m.theme.Palette.BorderFocus
 	case initStepMachine:
-		return "本机配置", m.theme.Palette.BorderFocus
+		return "Machine config", m.theme.Palette.BorderFocus
 	default:
-		return "确认初始化", m.theme.Palette.BorderFocus
+		return "Confirm initialization", m.theme.Palette.BorderFocus
 	}
 }
 
@@ -999,42 +999,42 @@ func (m *initWizardModel) renderEditingBody(innerWidth, innerHeight int) []strin
 
 	switch m.currentStep() {
 	case initStepLocation:
-		appendWrapped("选择本地初始化或从 Git 拉取，并确认仓库目录。", m.theme.Muted)
+		appendWrapped("Select local initialization or fetch from Git, then confirm the repository directory.", m.theme.Muted)
 		appendBlank()
 		switch {
 		case m.existingDotkit:
-			lines = append(lines, m.theme.Success.Render("✓ 已检测到现有 dotkit 仓库"))
+			lines = append(lines, m.theme.Success.Render("✓ Existing dotkit repository detected"))
 		case m.existingGit:
-			lines = append(lines, m.theme.Warning.Render("! 已检测到现有 Git 仓库，继续会写入 dotkit 配置"))
+			lines = append(lines, m.theme.Warning.Render("! Existing Git repository detected; continuing will write dotkit config"))
 		default:
 			modeFocused := m.locationHasMode() && m.focus == 0
-			lines = append(lines, m.renderChoice("本地初始化", m.mode != "git", modeFocused, innerWidth))
-			lines = append(lines, m.renderChoice("从 Git 仓库拉取", m.mode == "git", modeFocused, innerWidth))
+			lines = append(lines, m.renderChoice("Local initialization", m.mode != "git", modeFocused, innerWidth))
+			lines = append(lines, m.renderChoice("Fetch from Git repository", m.mode == "git", modeFocused, innerWidth))
 			if modeFocused {
-				lines = append(lines, m.theme.Muted.Render("  ←/→ 或空格切换模式"))
+				lines = append(lines, m.theme.Muted.Render("  ←/→ or space to switch mode"))
 			}
 		}
 		appendBlank()
-		appendField("仓库目录", &m.directoryInput, m.focusedInput() == &m.directoryInput)
+		appendField("Repository directory", &m.directoryInput, m.focusedInput() == &m.directoryInput)
 		appendError()
 	case initStepGit:
-		appendWrapped("输入需要克隆的 Git 仓库地址和可选分支。", m.theme.Muted)
+		appendWrapped("Enter the Git repository URL to clone and an optional branch.", m.theme.Muted)
 		appendBlank()
-		appendField("Git 仓库地址", &m.urlInput, m.focus == 0)
-		appendField("分支（可选）", &m.branchInput, m.focus == 1)
+		appendField("Git repository URL", &m.urlInput, m.focus == 0)
+		appendField("Branch (optional)", &m.branchInput, m.focus == 1)
 		appendError()
 	case initStepMachine:
-		appendWrapped("检测到以下本机信息，可直接修改；可选择是否写入主机声明。", m.theme.Muted)
+		appendWrapped("Detected machine details can be edited; choose whether to write a host declaration.", m.theme.Muted)
 		appendBlank()
 		toggleFocused := m.focus == 0
-		lines = append(lines, m.renderChoice("写入本机机器配置", m.writeMachine, toggleFocused, innerWidth))
-		lines = append(lines, m.renderChoice("不写入本机机器配置", !m.writeMachine, toggleFocused, innerWidth))
+		lines = append(lines, m.renderChoice("Write local machine config", m.writeMachine, toggleFocused, innerWidth))
+		lines = append(lines, m.renderChoice("Do not write local machine config", !m.writeMachine, toggleFocused, innerWidth))
 		if toggleFocused {
-			lines = append(lines, m.theme.Muted.Render("  ←/→ 或空格切换"))
+			lines = append(lines, m.theme.Muted.Render("  ←/→ or space to switch"))
 		}
 		if m.writeMachine {
 			appendBlank()
-			labels := []string{"用户名", "操作系统", "发行版", "主机名", "架构", "主机配置名称"}
+			labels := []string{"Username", "Operating system", "Distribution", "Hostname", "Architecture", "Host config name"}
 			for index, input := range m.machineFieldInputs() {
 				appendField(labels[index], input, m.focus == index+1)
 			}
@@ -1073,35 +1073,35 @@ func (m *initWizardModel) appendSummary(
 	appendWrapped func(string, lipgloss.Style),
 	innerWidth int,
 ) {
-	modeText := "本地初始化"
+	modeText := "Local initialization"
 	switch {
 	case m.existingDotkit:
-		modeText = "现有 dotkit 仓库"
+		modeText = "Existing dotkit repository"
 	case m.existingGit:
-		modeText = "现有 Git 仓库（将初始化为 dotkit）"
+		modeText = "Existing Git repository (will initialize as dotkit)"
 	case m.mode == "git":
-		modeText = "从 Git 仓库拉取"
+		modeText = "Fetch from Git repository"
 	}
 	rows := [][2]string{
-		{"模式", modeText},
-		{"仓库目录", m.directory},
+		{"Mode", modeText},
+		{"Repository directory", m.directory},
 	}
 	if m.mode == "git" && !m.existingDotkit && !m.existingGit {
-		rows = append(rows, [2]string{"Git 地址", strings.TrimSpace(m.urlInput.Value())})
+		rows = append(rows, [2]string{"Git URL", strings.TrimSpace(m.urlInput.Value())})
 		branch := strings.TrimSpace(m.branchInput.Value())
 		if branch == "" {
-			branch = "默认分支"
+			branch = "default branch"
 		}
-		rows = append(rows, [2]string{"分支", branch})
+		rows = append(rows, [2]string{"Branch", branch})
 	}
 	if m.writeMachine {
 		values := m.machineValues()
 		rows = append(rows,
-			[2]string{"本机配置", values.HostName},
-			[2]string{"用户", values.Username + " · " + values.OperatingSystem + " · " + values.Hostname + " · " + values.Architecture},
+			[2]string{"Machine config", values.HostName},
+			[2]string{"User", values.Username + " · " + values.OperatingSystem + " · " + values.Hostname + " · " + values.Architecture},
 		)
 	} else {
-		rows = append(rows, [2]string{"本机配置", "不写入"})
+		rows = append(rows, [2]string{"Machine config", "Not written"})
 	}
 	labelWidth := min(14, max(8, innerWidth/4))
 	for _, row := range rows {
@@ -1112,10 +1112,10 @@ func (m *initWizardModel) appendSummary(
 	}
 	if m.existingGit {
 		*lines = append(*lines, "")
-		appendWrapped("! 该目录是 Git 仓库但不是 dotkit 仓库，继续会写入 .dotkit 配置。", m.theme.Warning)
+		appendWrapped("! This directory is a Git repository but not a dotkit repository; continuing will write .dotkit config.", m.theme.Warning)
 	}
 	*lines = append(*lines, "")
-	*lines = append(*lines, m.theme.Muted.Render("确认无误后按 Enter 开始初始化。"))
+	*lines = append(*lines, m.theme.Muted.Render("Press Enter to start initialization once the details are correct."))
 }
 
 func (m *initWizardModel) renderProgressBody(innerWidth, innerHeight int) []string {
@@ -1127,7 +1127,7 @@ func (m *initWizardModel) renderProgressBody(innerWidth, innerHeight int) []stri
 	}
 	switch m.phase {
 	case initPhaseFailed:
-		errText := "初始化失败"
+		errText := "Initialization failed"
 		if m.execErr != nil {
 			errText = m.execErr.Error()
 		} else if strings.TrimSpace(m.errText) != "" {
@@ -1136,13 +1136,13 @@ func (m *initWizardModel) renderProgressBody(innerWidth, innerHeight int) []stri
 		appendWrapped("✗ "+errText, m.theme.Error)
 		lines = append(lines, "")
 	case initPhaseSuccess:
-		appendWrapped("✓ 仓库已初始化："+m.result.Directory, m.theme.Success)
+		appendWrapped("✓ Repository initialized: "+m.result.Directory, m.theme.Success)
 		if m.result.WriteMachine && strings.TrimSpace(m.result.Machine.HostName) != "" {
-			appendWrapped("本机 host 配置："+m.result.Machine.HostName, m.theme.Muted)
+			appendWrapped("Local host config: "+m.result.Machine.HostName, m.theme.Muted)
 		}
 		lines = append(lines, "")
 	case initPhaseRunning:
-		line := m.spinner.View() + " " + m.theme.Accent.Render("正在执行初始化步骤…")
+		line := m.spinner.View() + " " + m.theme.Accent.Render("Running initialization steps...")
 		lines = append(lines, ansi.Truncate(line, innerWidth, "…"))
 		lines = append(lines, "")
 	}
@@ -1170,7 +1170,7 @@ func (m *initWizardModel) renderProgressBody(innerWidth, innerHeight int) []stri
 		stepLines = append(stepLines, ansi.Truncate(text, innerWidth, "…"))
 	}
 	if len(stepLines) == 0 && m.phase == initPhaseRunning {
-		stepLines = append(stepLines, m.theme.Muted.Render("准备中…"))
+		stepLines = append(stepLines, m.theme.Muted.Render("Preparing..."))
 	}
 	remaining := max(1, innerHeight-len(lines))
 	if len(stepLines) > remaining {
@@ -1186,33 +1186,33 @@ func (m *initWizardModel) renderProgressBody(innerWidth, innerHeight int) []stri
 func (m *initWizardModel) footerHints() []KeyHint {
 	switch m.phase {
 	case initPhaseRunning:
-		return []KeyHint{{Key: "ctrl+c", Label: "取消"}}
+		return []KeyHint{{Key: "ctrl+c", Label: "Cancel"}}
 	case initPhaseSuccess:
-		return []KeyHint{{Key: "enter", Label: "完成"}}
+		return []KeyHint{{Key: "enter", Label: "Done"}}
 	case initPhaseFailed:
 		return []KeyHint{
-			{Key: "enter", Label: "返回修改"},
-			{Key: "esc/q", Label: "退出"},
+			{Key: "enter", Label: "Back to edit"},
+			{Key: "esc/q", Label: "Exit"},
 		}
 	}
 	if m.currentStep() == initStepSummary {
 		return []KeyHint{
-			{Key: "enter", Label: "开始初始化"},
-			{Key: "esc", Label: "返回"},
-			{Key: "ctrl+c", Label: "退出"},
+			{Key: "enter", Label: "Start initialization"},
+			{Key: "esc", Label: "Back"},
+			{Key: "ctrl+c", Label: "Exit"},
 		}
 	}
 	hints := make([]KeyHint, 0, 4)
 	if m.stepControlCount() > 1 {
-		hints = append(hints, KeyHint{Key: "tab/↑↓", Label: "切换"})
+		hints = append(hints, KeyHint{Key: "tab/↑↓", Label: "Switch"})
 	}
-	hints = append(hints, KeyHint{Key: "enter", Label: "下一步"})
+	hints = append(hints, KeyHint{Key: "enter", Label: "Next"})
 	if m.step > 0 {
-		hints = append(hints, KeyHint{Key: "esc", Label: "返回"})
+		hints = append(hints, KeyHint{Key: "esc", Label: "Back"})
 	} else {
-		hints = append(hints, KeyHint{Key: "esc", Label: "取消"})
+		hints = append(hints, KeyHint{Key: "esc", Label: "Cancel"})
 	}
-	hints = append(hints, KeyHint{Key: "ctrl+c", Label: "退出"})
+	hints = append(hints, KeyHint{Key: "ctrl+c", Label: "Exit"})
 	return hints
 }
 

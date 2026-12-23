@@ -53,17 +53,21 @@ func newPlanPalette(writer io.Writer) planPalette {
 func (p *Plan) Print(writer io.Writer) {
 	palette := newPlanPalette(writer)
 	if len(p.Operations) == 0 {
-		fmt.Fprintln(writer, palette.emptyPlanStyle.Render("✓ 没有需要执行的操作。"))
+		fmt.Fprintln(writer, palette.emptyPlanStyle.Render("✓ No operations to run."))
 		return
 	}
 
-	parts := []string{palette.header.Render("dotkit 执行计划")}
+	parts := []string{palette.header.Render("dotkit plan")}
 	if len(p.Hosts) > 0 {
 		if host := strings.TrimSpace(strings.Join(p.Hosts, ", ")); host != "" {
 			parts = append(parts, palette.host.Render(host))
 		}
 	}
-	parts = append(parts, palette.meta.Render(fmt.Sprintf("%d 项操作", len(p.Operations))))
+	operationCount := fmt.Sprintf("%d operations", len(p.Operations))
+	if len(p.Operations) == 1 {
+		operationCount = "1 operation"
+	}
+	parts = append(parts, palette.meta.Render(operationCount))
 	fmt.Fprintln(writer, strings.Join(parts, palette.branch.Render(" · ")))
 
 	renderPlanTree(writer, buildPlanTree(p.Operations, palette), "", palette)

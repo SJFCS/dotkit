@@ -58,7 +58,7 @@ func (a *App) commandEdit(root, inputPath string) error {
 			if err := crypt.Encrypt(ctx, source, source); err != nil {
 				return err
 			}
-			fmt.Fprintf(a.Stdout, "已加密并更新 %s\n", source)
+			fmt.Fprintf(a.Stdout, "Encrypted and updated %s\n", source)
 		}
 		return nil
 	})

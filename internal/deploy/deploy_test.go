@@ -214,7 +214,7 @@ func TestDeployReportsBackupPath(t *testing.T) {
 		t.Fatalf("backup not recorded: %#v", record)
 	}
 	got := output.String()
-	for _, expected := range []string{"已备份", target, record.Backup} {
+	for _, expected := range []string{"Backed up", target, record.Backup} {
 		if !strings.Contains(got, expected) {
 			t.Fatalf("backup output missing %q:\n%s", expected, got)
 		}

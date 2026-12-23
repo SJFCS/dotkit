@@ -174,13 +174,13 @@ func checkpointDashboardItem(checkpoint *state.Checkpoint) tui.PlanItem {
 	return tui.PlanItem{
 		Kind:   tui.ItemConfig,
 		Target: checkpoint.Target,
-		Mode:   "恢复检查点",
-		Note:   fmt.Sprintf("恢复未完成的加密操作：%s", checkpoint.Operation),
+		Mode:   "Recover checkpoint",
+		Note:   fmt.Sprintf("Recover unfinished encryption operation: %s", checkpoint.Operation),
 		Labels: tui.ItemLabels{
-			Ready:   "已恢复",
-			Pending: "待恢复",
-			Running: "恢复中",
-			Failed:  "恢复失败",
+			Ready:   "Restored",
+			Pending: "Pending",
+			Running: "Restoring",
+			Failed:  "Restore failed",
 		},
 	}
 }

@@ -26,7 +26,7 @@ type dashboardOperationExecutor func(
 func (a *App) dashboardResult(result tui.DashboardResult, err error) error {
 	switch result.Status {
 	case tui.DashboardCanceled:
-		fmt.Fprintln(a.Stdout, "已取消。")
+		fmt.Fprintln(a.Stdout, "Canceled.")
 		return nil
 	case tui.DashboardInterrupted:
 		return context.Canceled

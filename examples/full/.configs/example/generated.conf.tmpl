@@ -1,0 +1,7 @@
+# Generated for {{ .AppName }}
+category = {{ .Metadata.category }}
+os = {{ .Host.os }}
+arch = {{ .Host.arch }}
+home = {{ expandHome "~/.config" }}
+tier = {{ default "stable" .Metadata.preferences.tier }}
+explicit_env = {{ env "EXAMPLE_ENV" }}

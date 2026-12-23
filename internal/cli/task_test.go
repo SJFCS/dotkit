@@ -466,21 +466,21 @@ func TestBuildUnapplyDashboardInventoryPreservesOperationMapping(t *testing.T) {
 	if preHookItem.Kind != tui.ItemHook ||
 		preHookItem.Name != "pre_uninstall" ||
 		preHookItem.Command != "echo pre" ||
-		preHookItem.Labels.Pending != "待执行" {
+		preHookItem.Labels.Pending != "Pending" {
 		t.Fatalf("pre-uninstall hook item = %#v", preHookItem)
 	}
 	configItem := inventory.apps[0].Items[1]
 	if configItem.Kind != tui.ItemConfig ||
 		configItem.Mode != "copy" ||
 		!configItem.Encrypted ||
-		configItem.Labels.Pending != "待恢复" {
+		configItem.Labels.Pending != "Pending" {
 		t.Fatalf("restore item = %#v", configItem)
 	}
 	packageItem := inventory.apps[0].Items[2]
 	if packageItem.Kind != tui.ItemPackage ||
 		packageItem.Name != "neovim" ||
 		packageItem.Manager != "brew" ||
-		packageItem.Labels.Pending != "待卸载" {
+		packageItem.Labels.Pending != "Pending" {
 		t.Fatalf("package item = %#v", packageItem)
 	}
 	postHookItem := inventory.apps[0].Items[3]
@@ -520,7 +520,7 @@ func TestUnapplyPackageReleaseReportsPreservedPackage(t *testing.T) {
 		Host:        "host",
 		Manager:     "brew",
 		Package:     "neovim",
-		Description: "解除软件包 neovim（brew）的本机管理记录（仍被其他主机或应用引用，保留不卸载）",
+		Description: "Release local management record for package neovim (brew); still referenced by another host or app, so it will not be uninstalled",
 	}
 	runner := &App{Platform: "linux"}
 	inventory, err := runner.buildUnapplyDashboardInventory(
@@ -539,13 +539,13 @@ func TestUnapplyPackageReleaseReportsPreservedPackage(t *testing.T) {
 		t.Fatalf("unapply apps = %#v", inventory.apps)
 	}
 	item := inventory.apps[0].Items[0]
-	if item.Labels.Ready != "已解除管理" ||
-		item.Labels.Pending != "待解除管理" ||
-		item.Labels.Running != "解除管理中" ||
-		item.Labels.Failed != "解除失败" {
+	if item.Labels.Ready != "Released" ||
+		item.Labels.Pending != "Pending" ||
+		item.Labels.Running != "Releasing" ||
+		item.Labels.Failed != "Release failed" {
 		t.Fatalf("package release labels = %#v", item.Labels)
 	}
-	if item.Note != "仍被其他主机或应用引用，不卸载，只移除本机管理记录" {
+	if item.Note != "Still referenced by another host or app; keep installed and remove only the local management record" {
 		t.Fatalf("package release note = %q", item.Note)
 	}
 
@@ -609,8 +609,8 @@ func TestBuildUnapplyDashboardInventoryShowsDeclarationsWithoutOperations(t *tes
 		otherOwner bool
 		wantStatus string
 	}{
-		{name: "already restored or uninstalled", wantStatus: "已恢复"},
-		{name: "still managed elsewhere", otherOwner: true, wantStatus: "已保留"},
+		{name: "already restored or uninstalled", wantStatus: "Restored"},
+		{name: "still managed elsewhere", otherOwner: true, wantStatus: "Kept"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			store, err := state.Open(t.TempDir())
@@ -653,9 +653,9 @@ func TestBuildUnapplyDashboardInventoryShowsDeclarationsWithoutOperations(t *tes
 				t.Fatalf("config placeholder = %#v", configItem)
 			}
 			packageItem := inventory.apps[0].Items[1]
-			wantPackageStatus := "已卸载"
+			wantPackageStatus := "Uninstalled"
 			if testCase.otherOwner {
-				wantPackageStatus = "已保留"
+				wantPackageStatus = "Kept"
 			}
 			if !packageItem.InitiallyReady ||
 				packageItem.Labels.Ready != wantPackageStatus {
@@ -757,7 +757,7 @@ func TestUnapplyDashboardShowsDeclarationsWhenPlanIsEmpty(t *testing.T) {
 		t.Fatalf("unapply dashboard declarations = %#v", gotApps)
 	}
 	item := gotApps[0].Items[0]
-	if !item.InitiallyReady || item.Labels.Ready != "已恢复" || item.Target != target {
+	if !item.InitiallyReady || item.Labels.Ready != "Restored" || item.Target != target {
 		t.Fatalf("unapply placeholder = %#v", item)
 	}
 }
@@ -804,7 +804,7 @@ func TestApplyDashboardReceivesDeclarationInventory(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("apply exited with %d", code)
 	}
-	if !gotOptions.Preview || gotOptions.Title != "应用状态" {
+	if !gotOptions.Preview || gotOptions.Title != "Apply status" {
 		t.Fatalf("dashboard options = %#v", gotOptions)
 	}
 	if len(gotApps) != 1 || gotApps[0].Name != "app" || len(gotApps[0].Items) != 3 {

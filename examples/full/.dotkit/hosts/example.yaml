@@ -1,0 +1,15 @@
+- name: example-host
+  when:
+    user: ["*"]
+    os: [darwin, linux, windows]
+    distro: ["*", "!excluded-distro"]
+    hostname: ["*", "!retired-*"]
+    arch: ["*"]
+  applications:
+    selector:
+      groups: [example]
+      category: [example]
+      preferences.tier: [stable]
+    include:
+      - example-app
+    exclude: []

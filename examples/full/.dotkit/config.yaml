@@ -1,0 +1,72 @@
+project:
+  applications_dir: .dotkit/applications
+  hosts_dir: .dotkit/hosts
+  hooks_dir: .dotkit/hooks
+  state_dir: .dotkit/.state
+
+package_managers:
+  strategy: priority
+  platforms:
+    darwin:
+      - brew
+      - npm
+    linux:
+      - pacman
+      - brew
+      - npm
+    windows:
+      - winget
+      - scoop
+      - npm
+  managers:
+    brew:
+      executable: brew
+      commands:
+        installed: ["$executable", list, --versions, "$package"]
+        install: [install, "$package", "$args"]
+        uninstall: [uninstall, "$package"]
+    pacman:
+      executable: pacman
+      commands:
+        installed: ["$executable", -Q, "$package"]
+        install: [sudo, pacman, -S, --needed, "$package", "$args"]
+        uninstall: [sudo, pacman, -Rns, "$package"]
+    winget:
+      executable: winget
+      commands:
+        install: [install, --id, "$package", --exact, "$args"]
+        uninstall: [uninstall, --id, "$package", --exact]
+    scoop:
+      executable: scoop
+      commands:
+        installed: ["$executable", info, "$package"]
+        install: [install, "$package", "$args"]
+        uninstall: [uninstall, "$package"]
+    npm:
+      executable: npm
+      commands:
+        installed: ["$executable", list, -g, --depth=0, "$package"]
+        install: [install, -g, "$package", "$args"]
+        uninstall: [uninstall, -g, "$package"]
+
+config:
+  default_mod: symlink
+  backup_existing: true
+  overwrite: true
+  backup_suffix: ".dotkit.bak"
+  continue_on_error: false
+
+hooks:
+  defaults:
+    working_dir: ""
+    timeout: 60s
+    interactive: true
+    continue_on_error: false
+
+encryption:
+  magic_header: age-encryption.org/v1
+  run:
+    - ./.dotkit/hooks/encryption/age.sh
+    - "{action}"
+    - "{file}"
+  timeout: 60s

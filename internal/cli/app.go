@@ -69,7 +69,7 @@ func (a *App) Run(args []string) int {
 	command.SetArgs(args)
 	if err := command.Execute(); err != nil {
 		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(a.Stderr, "dotkit: 操作已取消；已完成的步骤已保存，重新运行可继续")
+			fmt.Fprintln(a.Stderr, "dotkit: operation canceled; completed steps were saved. Re-run to continue")
 			return 130
 		}
 		fmt.Fprintf(a.Stderr, "dotkit: %v\n", err)
@@ -163,7 +163,7 @@ func (a *App) finishInitWith(
 			return "", err
 		}
 		if out != nil {
-			fmt.Fprintf(out, "已将 %s 写入全局 workdir：%s\n", root, path)
+			fmt.Fprintf(out, "Wrote %s to global workdir: %s\n", root, path)
 		}
 		return "", nil
 	}
@@ -175,8 +175,8 @@ func (a *App) finishInitWith(
 		return "", err
 	}
 	if out != nil {
-		fmt.Fprintf(out, "已将 %s 写入全局 workdir：%s\n", root, path)
-		fmt.Fprintf(out, "本机 host：%s\n", host.Name)
+		fmt.Fprintf(out, "Wrote %s to global workdir: %s\n", root, path)
+		fmt.Fprintf(out, "Local host: %s\n", host.Name)
 	}
 	return host.Name, nil
 }
@@ -221,7 +221,7 @@ func (a *App) isDotkitRepo(root string) (bool, error) {
 		return false, err
 	}
 	if _, err := config.Load(root); err != nil {
-		return false, fmt.Errorf("%s 存在但不是有效的 dotkit 配置：%w", configPath, err)
+		return false, fmt.Errorf("%s exists but is not a valid dotkit config: %w", configPath, err)
 	}
 	return true, nil
 }

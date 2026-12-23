@@ -36,11 +36,11 @@ const (
 func (k ItemKind) String() string {
 	switch k {
 	case ItemPackage:
-		return "软件包"
+		return "Package"
 	case ItemHook:
 		return "Hook"
 	default:
-		return "配置"
+		return "Config"
 	}
 }
 
@@ -846,7 +846,7 @@ func (m *dashboardModel) handleExecFinished(msg execFinishedMsg) (tea.Model, tea
 		case ItemRunning:
 			if interrupted {
 				m.states[index] = ItemUnknown
-				m.logs[index].Add("已取消")
+				m.logs[index].Add("Canceled")
 			} else if err == nil {
 				m.states[index] = ItemReady
 			} else {
@@ -880,9 +880,9 @@ func (m *dashboardModel) handleExecFinished(msg execFinishedMsg) (tea.Model, tea
 	}
 	if err != nil && !interrupted {
 		if failedIndex >= 0 {
-			m.logs[failedIndex].Add("错误：" + err.Error())
+			m.logs[failedIndex].Add("Error: " + err.Error())
 		} else {
-			m.globalLog.Add("错误：" + err.Error())
+			m.globalLog.Add("Error: " + err.Error())
 		}
 	}
 	m.follow = true
@@ -1023,7 +1023,7 @@ func (m *dashboardModel) View() string {
 	header := m.theme.RenderTitleBar("dotkit", m.options.Title, m.phaseBadge(), width)
 	meta := m.renderMetaLine(width)
 	listCard := m.theme.CardBox(
-		"应用",
+		"Apps",
 		m.renderListBody(max(1, width-4)),
 		width,
 		m.listHeight,
@@ -1047,26 +1047,26 @@ func (m *dashboardModel) View() string {
 
 func (m *dashboardModel) phaseBadge() string {
 	if !m.checksDone {
-		return "检测中"
+		return "Checking"
 	}
 	switch m.phase {
 	case dashboardPreview:
-		return "预览"
+		return "Preview"
 	case dashboardReview:
-		return "审查"
+		return "Review"
 	case dashboardRunning:
 		if m.canceling {
-			return "取消中"
+			return "Canceling"
 		}
-		return "执行中"
+		return "Running"
 	default:
 		switch m.result.Status {
 		case DashboardSuccess:
-			return "完成"
+			return "Done"
 		case DashboardFailed:
-			return "失败"
+			return "Failed"
 		default:
-			return "已取消"
+			return "Canceled"
 		}
 	}
 }
@@ -1080,36 +1080,36 @@ func (m *dashboardModel) renderMetaLine(width int) string {
 	style := m.theme.Text
 	if !m.checksDone {
 		style = m.theme.Accent
-		text = hostLabel + "正在检测软件包与配置…"
+		text = hostLabel + "Checking packages and configs..."
 	} else {
 		switch m.phase {
 		case dashboardPreview:
 			style = m.theme.Accent
-			text = hostLabel + "检测完成 · 预览模式，不会修改文件"
+			text = hostLabel + "Checks complete · preview mode; no files will be changed"
 		case dashboardReview:
-			text = hostLabel + "检测完成 · 等待确认"
+			text = hostLabel + "Checks complete · waiting for confirmation"
 		case dashboardRunning:
 			if m.canceling {
 				style = m.theme.Warning
-				text = hostLabel + "正在取消并清理"
+				text = hostLabel + "Canceling and cleaning up"
 			} else {
 				style = m.theme.Accent
-				text = hostLabel + "正在执行"
+				text = hostLabel + "Running"
 			}
 		case dashboardDone:
 			switch m.result.Status {
 			case DashboardSuccess:
 				style = m.theme.Success
-				text = hostLabel + "执行完成"
+				text = hostLabel + "Completed"
 			case DashboardFailed:
 				style = m.theme.Error
-				text = hostLabel + "执行失败"
+				text = hostLabel + "Failed"
 				if m.err != nil {
 					text += " · " + m.err.Error()
 				}
 			default:
 				style = m.theme.Warning
-				text = hostLabel + "已取消"
+				text = hostLabel + "Canceled"
 			}
 		}
 	}
@@ -1150,58 +1150,58 @@ func (m *dashboardModel) detailBorderColor() lipgloss.AdaptiveColor {
 
 func (m *dashboardModel) detailCardTitle() string {
 	if m.phase != dashboardRunning && m.phase != dashboardDone {
-		return "详情"
+		return "Details"
 	}
 	itemIndex := m.selectedItem()
 	if itemIndex < 0 {
-		return "执行日志"
+		return "Execution log"
 	}
 	item := m.items[itemIndex]
-	return "日志 · " + item.displayName()
+	return "Log · " + item.displayName()
 }
 
 func (m *dashboardModel) footerHints() []KeyHint {
 	nav := []KeyHint{
-		{Key: "↑/↓", Label: "选择"},
-		{Key: "space", Label: "展开"},
-		{Key: "←/→", Label: "分组"},
+		{Key: "↑/↓", Label: "Select"},
+		{Key: "space", Label: "Expand"},
+		{Key: "←/→", Label: "Group"},
 	}
 	if !m.checksDone {
 		if m.options.Preview {
 			return append(nav,
-				KeyHint{Key: "检测中", Label: "请稍候"},
-				KeyHint{Key: "esc/q", Label: "退出"},
+				KeyHint{Key: "checking", Label: "Please wait"},
+				KeyHint{Key: "esc/q", Label: "Exit"},
 			)
 		}
 		return append(nav,
-			KeyHint{Key: "检测中", Label: "请稍候"},
-			KeyHint{Key: "ctrl+c", Label: "取消检测"},
+			KeyHint{Key: "checking", Label: "Please wait"},
+			KeyHint{Key: "ctrl+c", Label: "Cancel checks"},
 		)
 	}
 	if m.phase == dashboardReview && m.options.AutoStart {
-		return append(nav, KeyHint{Key: "准备执行", Label: "请稍候"})
+		return append(nav, KeyHint{Key: "preparing", Label: "Please wait"})
 	}
 	switch m.phase {
 	case dashboardPreview:
 		return append(nav,
-			KeyHint{Key: "PgDn", Label: "详情"},
-			KeyHint{Key: "esc/q", Label: "退出"},
+			KeyHint{Key: "PgDn", Label: "Details"},
+			KeyHint{Key: "esc/q", Label: "Exit"},
 		)
 	case dashboardReview:
 		return append(nav,
-			KeyHint{Key: "PgDn", Label: "详情"},
-			KeyHint{Key: "enter", Label: "执行"},
-			KeyHint{Key: "esc/q", Label: "取消"},
+			KeyHint{Key: "PgDn", Label: "Details"},
+			KeyHint{Key: "enter", Label: "Run"},
+			KeyHint{Key: "esc/q", Label: "Cancel"},
 		)
 	case dashboardRunning:
 		return append(nav,
-			KeyHint{Key: "PgUp/PgDn", Label: "日志"},
-			KeyHint{Key: "ctrl+c", Label: "取消"},
+			KeyHint{Key: "PgUp/PgDn", Label: "Log"},
+			KeyHint{Key: "ctrl+c", Label: "Cancel"},
 		)
 	default:
 		return append(nav,
-			KeyHint{Key: "PgUp/PgDn", Label: "日志"},
-			KeyHint{Key: "enter/q", Label: "退出"},
+			KeyHint{Key: "PgUp/PgDn", Label: "Log"},
+			KeyHint{Key: "enter/q", Label: "Exit"},
 		)
 	}
 }
@@ -1247,7 +1247,7 @@ func (m *dashboardModel) buildRows() []dashboardRow {
 func (m *dashboardModel) renderListBody(innerWidth int) []string {
 	rows := m.buildRows()
 	if len(rows) == 0 {
-		return []string{m.theme.Muted.Render("没有声明的软件包或配置。")}
+		return []string{m.theme.Muted.Render("No packages or configs declared.")}
 	}
 	visible := max(1, m.listBody)
 	start := 0
@@ -1280,7 +1280,7 @@ func (m *dashboardModel) renderAppRow(appIndex int, innerWidth int, selected boo
 	}
 	appName := strings.TrimSpace(m.apps[appIndex].Name)
 	if appName == "" {
-		appName = "应用"
+		appName = "App"
 	}
 	left := glyph + " " + appName
 	summary := m.appSummary(appIndex)
@@ -1337,7 +1337,7 @@ func (m *dashboardModel) appSummary(appIndex int) string {
 		configValue = "…"
 	}
 	return fmt.Sprintf(
-		"软件包 %s/%d  配置 %s/%d",
+		"Packages %s/%d  Configs %s/%d",
 		packageValue,
 		packages,
 		configValue,
@@ -1360,7 +1360,7 @@ func (m *dashboardModel) itemColumns(innerWidth int) dashboardItemColumns {
 		columns.state = max(columns.state, ansi.StringWidth(m.stateCell(itemIndex)))
 	}
 	columns.meta = min(columns.meta, 16)
-	columns.state = min(columns.state, 12)
+	columns.state = min(columns.state, 18)
 	fixed := columns.indent + columns.gap*2 + columns.meta + columns.state
 	columns.name = max(4, innerWidth-fixed)
 	if columns.name < 6 {
@@ -1442,7 +1442,7 @@ func (m *dashboardModel) stateLabel(itemIndex int, state ItemState) string {
 	item := m.items[itemIndex]
 	switch state {
 	case ItemChecking:
-		return "检测中"
+		return "Checking"
 	case ItemRunning:
 		return item.runningLabel()
 	case ItemReady:
@@ -1450,9 +1450,9 @@ func (m *dashboardModel) stateLabel(itemIndex int, state ItemState) string {
 	case ItemPending:
 		return item.pendingLabel()
 	case ItemUnknown:
-		return "状态未知"
+		return "Unknown"
 	case ItemCheckFailed:
-		return "检测失败"
+		return "Check failed"
 	default:
 		return item.failedLabel()
 	}
@@ -1505,22 +1505,22 @@ func (item PlanItem) metaLabel() string {
 
 var defaultItemLabels = map[ItemKind]ItemLabels{
 	ItemConfig: {
-		Ready:   "已同步",
-		Pending: "待同步",
-		Running: "部署中",
-		Failed:  "部署失败",
+		Ready:   "Synced",
+		Pending: "Pending",
+		Running: "Deploying",
+		Failed:  "Deploy failed",
 	},
 	ItemPackage: {
-		Ready:   "已安装",
-		Pending: "未安装",
-		Running: "安装中",
-		Failed:  "安装失败",
+		Ready:   "Installed",
+		Pending: "Not installed",
+		Running: "Installing",
+		Failed:  "Install failed",
 	},
 	ItemHook: {
-		Ready:   "已执行",
-		Pending: "待执行",
-		Running: "执行中",
-		Failed:  "执行失败",
+		Ready:   "Executed",
+		Pending: "Pending",
+		Running: "Running",
+		Failed:  "Failed",
 	},
 }
 
@@ -1592,7 +1592,7 @@ func (m *dashboardModel) renderDetailBody(innerWidth int) []string {
 func (m *dashboardModel) detailLines(innerWidth int) []string {
 	row, ok := m.selectedRow()
 	if !ok {
-		return []string{m.theme.Muted.Render("没有可展示的声明。")}
+		return []string{m.theme.Muted.Render("No declarations to display.")}
 	}
 	if row.kind == rowApp {
 		return m.appDetailLines(row.app, innerWidth)
@@ -1606,16 +1606,16 @@ func (m *dashboardModel) appDetailLines(appIndex int, innerWidth int) []string {
 	}
 	name := strings.TrimSpace(m.apps[appIndex].Name)
 	if name == "" {
-		name = "应用"
+		name = "App"
 	}
 	lines := []string{
 		m.theme.Heading.Render(ansi.Truncate(name, innerWidth, "…")),
 		m.theme.Text.Render(ansi.Truncate(m.appSummary(appIndex), innerWidth, "…")),
 	}
 	if m.phase == dashboardPreview {
-		lines = append(lines, m.theme.Muted.Render("预览模式不会修改任何文件。"))
+		lines = append(lines, m.theme.Muted.Render("Preview mode will not modify any files."))
 	} else {
-		hint := "使用 ←/→ 折叠或展开当前应用，按空格展开全部；选择条目查看源路径、模式和排除项。"
+		hint := "Use ←/→ to collapse or expand the selected app, space to expand all; select an item to view source path, mode, and excludes."
 		for _, line := range wrapPlain(hint, innerWidth) {
 			lines = append(lines, m.theme.Muted.Render(line))
 		}
@@ -1630,68 +1630,68 @@ func (m *dashboardModel) itemDetailLines(itemIndex int, innerWidth int) []string
 	item := m.items[itemIndex]
 	lines := []string{
 		m.theme.Heading.Render(ansi.Truncate(item.Kind.String()+" · "+item.displayName(), innerWidth, "…")),
-		m.theme.Muted.Render("状态  ") + m.itemStateStyle(m.states[itemIndex]).Render(m.stateLabel(itemIndex, m.states[itemIndex])),
+		m.theme.Muted.Render("Status  ") + m.itemStateStyle(m.states[itemIndex]).Render(m.stateLabel(itemIndex, m.states[itemIndex])),
 	}
 	if item.Kind == ItemPackage {
-		lines = appendDetailField(lines, "管理器", item.Manager, innerWidth, m.theme.Muted, m.theme.Text)
+		lines = appendDetailField(lines, "Manager", item.Manager, innerWidth, m.theme.Muted, m.theme.Text)
 		if len(item.Args) > 0 {
-			lines = appendDetailField(lines, "参数", strings.Join(item.Args, " "), innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Args", strings.Join(item.Args, " "), innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.Note) != "" {
-			lines = appendDetailField(lines, "说明", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Note", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 	} else if item.Kind == ItemHook {
 		if strings.TrimSpace(item.Command) != "" {
-			lines = appendDetailField(lines, "命令", item.Command, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Command", item.Command, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.Note) != "" {
-			lines = appendDetailField(lines, "说明", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Note", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 	} else {
-		lines = appendDetailField(lines, "模式", item.metaLabel(), innerWidth, m.theme.Muted, m.theme.Text)
+		lines = appendDetailField(lines, "Mode", item.metaLabel(), innerWidth, m.theme.Muted, m.theme.Text)
 		if item.Encrypted {
-			lines = appendDetailField(lines, "加密", "是", innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Encrypted", "Yes", innerWidth, m.theme.Muted, m.theme.Text)
 			if len(item.EncryptedFiles) > 0 {
 				lines = appendDetailField(
 					lines,
-					"加密文件",
-					strings.Join(item.EncryptedFiles, "、"),
+					"Encrypted files",
+					strings.Join(item.EncryptedFiles, ", "),
 					innerWidth,
 					m.theme.Muted,
 					m.theme.Text,
 				)
 			}
 		} else {
-			lines = appendDetailField(lines, "加密", "否", innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Encrypted", "No", innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.Source) != "" {
-			lines = appendDetailField(lines, "源", item.Source, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Source", item.Source, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.SourcePath) != "" {
-			lines = appendDetailField(lines, "源路径", item.SourcePath, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Source path", item.SourcePath, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.Target) != "" {
-			lines = appendDetailField(lines, "目标", item.Target, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Target", item.Target, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if strings.TrimSpace(item.Permissions) != "" {
-			lines = appendDetailField(lines, "权限", item.Permissions, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Permissions", item.Permissions, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 		if len(item.Excludes) > 0 {
 			lines = appendDetailField(
 				lines,
-				"排除",
-				strings.Join(item.Excludes, "、"),
+				"Excludes",
+				strings.Join(item.Excludes, ", "),
 				innerWidth,
 				m.theme.Muted,
 				m.theme.Text,
 			)
 		}
 		if strings.TrimSpace(item.Note) != "" {
-			lines = appendDetailField(lines, "说明", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
+			lines = appendDetailField(lines, "Note", item.Note, innerWidth, m.theme.Muted, m.theme.Text)
 		}
 	}
 	if errorText := strings.TrimSpace(m.errors[itemIndex]); errorText != "" {
-		lines = appendDetailField(lines, "错误", errorText, innerWidth, m.theme.Error, m.theme.Error)
+		lines = appendDetailField(lines, "Error", errorText, innerWidth, m.theme.Error, m.theme.Error)
 	}
 	return lines
 }
@@ -1702,7 +1702,7 @@ func appendDetailField(
 	width int,
 	labelStyle, valueStyle lipgloss.Style,
 ) []string {
-	prefix := padRightWidth(label, 8)
+	prefix := padRightWidth(label, 16)
 	prefixWidth := ansi.StringWidth(prefix)
 	valueWidth := max(8, width-prefixWidth-1)
 	wrapped := wrapPlain(strings.TrimSpace(value), valueWidth)
@@ -1722,7 +1722,7 @@ func appendDetailField(
 func (m *dashboardModel) executionLines(innerWidth int) []string {
 	itemIndex := m.selectedItem()
 	if itemIndex < 0 {
-		lines := []string{m.theme.Heading.Render("执行日志")}
+		lines := []string{m.theme.Heading.Render("Execution log")}
 		if m.globalLog != nil && len(m.globalLog.Lines()) > 0 {
 			for _, line := range m.globalLog.Lines() {
 				for _, wrapped := range wrapPlain(line, innerWidth) {
@@ -1731,16 +1731,16 @@ func (m *dashboardModel) executionLines(innerWidth int) []string {
 			}
 		}
 		if m.canceling {
-			lines = append(lines, m.theme.Warning.Render("正在取消并清理…"))
+			lines = append(lines, m.theme.Warning.Render("Canceling and cleaning up..."))
 		} else if len(lines) == 1 {
-			lines = append(lines, m.theme.Muted.Render("选择软件包或配置查看该项日志。"))
+			lines = append(lines, m.theme.Muted.Render("Select a package or config to view its log."))
 		}
 		return lines
 	}
 	item := m.items[itemIndex]
 	lines := []string{
 		m.theme.Heading.Render(ansi.Truncate(item.Kind.String()+" · "+item.displayName(), innerWidth, "…")),
-		m.theme.Muted.Render("状态  ") + m.itemStateStyle(m.states[itemIndex]).Render(m.stateLabel(itemIndex, m.states[itemIndex])),
+		m.theme.Muted.Render("Status  ") + m.itemStateStyle(m.states[itemIndex]).Render(m.stateLabel(itemIndex, m.states[itemIndex])),
 		m.theme.Divider.Render(strings.Repeat("─", max(1, innerWidth))),
 	}
 	buffer := m.logs[itemIndex]
@@ -1761,18 +1761,18 @@ func (m *dashboardModel) executionLines(innerWidth int) []string {
 		return lines
 	}
 	if m.canceling {
-		lines = append(lines, m.theme.Warning.Render("正在取消并清理…"))
+		lines = append(lines, m.theme.Warning.Render("Canceling and cleaning up..."))
 		return lines
 	}
 	switch m.states[itemIndex] {
 	case ItemRunning:
-		lines = append(lines, m.theme.Accent.Render("正在执行…"))
+		lines = append(lines, m.theme.Accent.Render("Running..."))
 	case ItemPending, ItemUnknown:
-		lines = append(lines, m.theme.Muted.Render("等待执行…"))
+		lines = append(lines, m.theme.Muted.Render("Waiting to run..."))
 	case ItemFailed, ItemCheckFailed:
-		lines = append(lines, m.theme.Error.Render("执行失败。"))
+		lines = append(lines, m.theme.Error.Render("Operation failed."))
 	default:
-		lines = append(lines, m.theme.Muted.Render("（无输出）"))
+		lines = append(lines, m.theme.Muted.Render("(no output)"))
 	}
 	return lines
 }

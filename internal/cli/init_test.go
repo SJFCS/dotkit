@@ -85,7 +85,7 @@ func TestInitRejectsExistingPlainDirectory(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "existing"), "keep", 0o644)
 
 	code, _, stderr := runRawApp(newTestApp(t.TempDir(), ""), "init", "--dir", root)
-	if code == 0 || !strings.Contains(stderr, "已存在") {
+	if code == 0 || !strings.Contains(stderr, "already exists") {
 		t.Fatalf("init code = %d, stderr = %s", code, stderr)
 	}
 	assertFileContent(t, filepath.Join(root, "existing"), "keep")
@@ -335,7 +335,7 @@ func TestInitRequiresTerminalForInteractiveSelection(t *testing.T) {
 	app.prompter = nil
 
 	code, _, stderr := runRawApp(app, "init", "--dir", root)
-	if code == 0 || !strings.Contains(stderr, "不是交互式终端") {
+	if code == 0 || !strings.Contains(stderr, "not an interactive terminal") {
 		t.Fatalf("init code = %d, stderr = %s", code, stderr)
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
@@ -351,7 +351,7 @@ func TestCobraHelpAndShellCompletion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("help failed: %s", stderr)
 	}
-	for _, expected := range []string{"初始化:", "配置:", "加解密:", "应用与撤销:", "init", "completion", "查看命令帮助"} {
+	for _, expected := range []string{"Initialization:", "Configuration:", "Encryption:", "Apply & Unapply:", "init", "completion", "Show command help"} {
 		if !strings.Contains(stdout, expected) {
 			t.Fatalf("help output missing %q:\n%s", expected, stdout)
 		}
@@ -361,7 +361,7 @@ func TestCobraHelpAndShellCompletion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("init help failed: %s", stderr)
 	}
-	for _, expected := range []string{"--mode", "--url", "--branch", "查看帮助"} {
+	for _, expected := range []string{"--mode", "--url", "--branch", "Show help"} {
 		if !strings.Contains(stdout, expected) {
 			t.Fatalf("init help output missing %q:\n%s", expected, stdout)
 		}
@@ -394,7 +394,7 @@ func TestCobraHelpUsesFixedGroupAndCommandOrder(t *testing.T) {
 		}
 		if !strings.HasPrefix(line, " ") && strings.HasSuffix(trimmed, ":") {
 			currentGroup = trimmed
-			if currentGroup == "用法:" || currentGroup == "参数:" || currentGroup == "全局参数:" {
+			if currentGroup == "Usage:" || currentGroup == "Flags:" || currentGroup == "Global Flags:" {
 				currentGroup = ""
 			}
 			continue
@@ -408,15 +408,15 @@ func TestCobraHelpUsesFixedGroupAndCommandOrder(t *testing.T) {
 		}
 	}
 	want := []entry{
-		{"初始化:", "init"},
-		{"配置:", "add"},
-		{"配置:", "edit"},
-		{"加解密:", "encrypt"},
-		{"加解密:", "decrypt"},
-		{"应用与撤销:", "apply"},
-		{"应用与撤销:", "unapply"},
-		{"其他:", "help"},
-		{"其他:", "completion"},
+		{"Initialization:", "init"},
+		{"Configuration:", "add"},
+		{"Configuration:", "edit"},
+		{"Encryption:", "encrypt"},
+		{"Encryption:", "decrypt"},
+		{"Apply & Unapply:", "apply"},
+		{"Apply & Unapply:", "unapply"},
+		{"Other:", "help"},
+		{"Other:", "completion"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("help entries = %#v, want %#v\n%s", got, want, stdout)

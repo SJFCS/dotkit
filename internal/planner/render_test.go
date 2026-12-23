@@ -11,7 +11,7 @@ func TestPlanPrintEmpty(t *testing.T) {
 	(&Plan{}).Print(&output)
 
 	got := output.String()
-	if !strings.Contains(got, "没有需要执行的操作") {
+	if !strings.Contains(got, "No operations to run") {
 		t.Fatalf("empty plan output = %q", got)
 	}
 	if strings.Contains(got, "\x1b[") {
@@ -26,39 +26,39 @@ func TestPlanPrintGroupsOperationsAsTree(t *testing.T) {
 			{
 				ID:          "hook-1",
 				Kind:        Hook,
-				Description: "执行 pre_install Hook：echo 1",
+				Description: "Run pre_install hook: echo 1",
 				App:         "ghostty",
 				HookPhase:   "pre_install",
 			},
 			{
 				ID:          "package_install-1",
 				Kind:        PackageInstall,
-				Description: "安装 brew:ghostty",
+				Description: "Install brew:ghostty",
 				App:         "ghostty",
 			},
 			{
 				ID:          "deploy-1",
 				Kind:        Deploy,
-				Description: "部署 .configs/ghostty/config -> ~/.config/ghostty/config (symlink)",
+				Description: "Deploy .configs/ghostty/config -> ~/.config/ghostty/config (symlink)",
 				App:         "ghostty",
 			},
 			{
 				ID:          "deploy-2",
 				Kind:        Deploy,
-				Description: "部署 .configs/ghostty/themes -> ~/.config/ghostty/themes (symlink)",
+				Description: "Deploy .configs/ghostty/themes -> ~/.config/ghostty/themes (symlink)",
 				App:         "ghostty",
 			},
 			{
 				ID:          "hook-2",
 				Kind:        Hook,
-				Description: "执行 post_deploy Hook：echo 2",
+				Description: "Run post_deploy hook: echo 2",
 				App:         "ghostty",
 				HookPhase:   "post_deploy",
 			},
 			{
 				ID:          "deploy-3",
 				Kind:        Deploy,
-				Description: "部署 .configs/kitty -> ~/.config/kitty (symlink)",
+				Description: "Deploy .configs/kitty -> ~/.config/kitty (symlink)",
 				App:         "kitty",
 			},
 		},
@@ -68,20 +68,20 @@ func TestPlanPrintGroupsOperationsAsTree(t *testing.T) {
 	plan.Print(&output)
 
 	want := strings.Join([]string{
-		"dotkit 执行计划 · macbook · 6 项操作",
+		"dotkit plan · macbook · 6 operations",
 		"├── ghostty",
 		"│   ├── Hook · pre_install (1)",
-		"│   │   └── [hook-1] 执行 pre_install Hook：echo 1",
-		"│   ├── 软件包安装 (1)",
-		"│   │   └── [package_install-1] 安装 brew:ghostty",
-		"│   ├── 配置部署 (2)",
-		"│   │   ├── [deploy-1] 部署 .configs/ghostty/config -> ~/.config/ghostty/config (symlink)",
-		"│   │   └── [deploy-2] 部署 .configs/ghostty/themes -> ~/.config/ghostty/themes (symlink)",
+		"│   │   └── [hook-1] Run pre_install hook: echo 1",
+		"│   ├── Package install (1)",
+		"│   │   └── [package_install-1] Install brew:ghostty",
+		"│   ├── Config deploy (2)",
+		"│   │   ├── [deploy-1] Deploy .configs/ghostty/config -> ~/.config/ghostty/config (symlink)",
+		"│   │   └── [deploy-2] Deploy .configs/ghostty/themes -> ~/.config/ghostty/themes (symlink)",
 		"│   └── Hook · post_deploy (1)",
-		"│       └── [hook-2] 执行 post_deploy Hook：echo 2",
+		"│       └── [hook-2] Run post_deploy hook: echo 2",
 		"└── kitty",
-		"    └── 配置部署 (1)",
-		"        └── [deploy-3] 部署 .configs/kitty -> ~/.config/kitty (symlink)",
+		"    └── Config deploy (1)",
+		"        └── [deploy-3] Deploy .configs/kitty -> ~/.config/kitty (symlink)",
 		"",
 	}, "\n")
 
@@ -96,7 +96,7 @@ func TestPlanPrintGroupsHostLevelOperations(t *testing.T) {
 			{
 				ID:          "package_uninstall-1",
 				Kind:        PackageUninstall,
-				Description: "卸载 dotkit 安装且不再引用的包 brew:fd",
+				Description: "Uninstall package brew:fd installed by dotkit and no longer referenced",
 			},
 		},
 	}
@@ -105,10 +105,13 @@ func TestPlanPrintGroupsHostLevelOperations(t *testing.T) {
 	plan.Print(&output)
 
 	got := output.String()
-	if !strings.Contains(got, "└── 主机级") {
+	if !strings.Contains(got, "1 operation\n") {
+		t.Fatalf("single-operation header is not singular: %q", got)
+	}
+	if !strings.Contains(got, "└── Host") {
 		t.Fatalf("host-level app group missing: %q", got)
 	}
-	if !strings.Contains(got, "    └── 软件包卸载 (1)") {
+	if !strings.Contains(got, "    └── Package uninstall (1)") {
 		t.Fatalf("host-level package group missing: %q", got)
 	}
 }

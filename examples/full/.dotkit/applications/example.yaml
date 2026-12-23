@@ -1,0 +1,60 @@
+- name: example-app
+  metadata:
+    category: example
+    groups: [example, desktop]
+    tags: [demo, complete]
+    description: Example application covering every declaration field
+    preferences:
+      tier: stable
+  depends:
+    - example-base
+  packages:
+    - brew: example-cli
+      args: [--cask]
+      installed: ["$executable", list, --cask, "$package"]
+    - pacman: example-cli
+    - winget: Example.ExampleCLI
+    - scoop: example-cli
+    - npm: "@example/cli"
+  config:
+    - source: .configs/example
+      encrypt: false
+      exclude:
+        - generated.conf.tmpl
+        - secrets/token
+      mode: symlink
+      targets:
+        windows: "${LOCALAPPDATA}/example"
+        darwin: "~/Library/Application Support/example"
+        linux: "~/.config/example"
+    - source: .configs/example/secrets/token
+      encrypt: true
+      mode: copy
+      permissions: "0600"
+      targets:
+        windows: "${LOCALAPPDATA}/example/secrets/token"
+        darwin: "~/Library/Application Support/example/secrets/token"
+        linux: "~/.config/example/secrets/token"
+    - source: .configs/example/generated.conf.tmpl
+      encrypt: false
+      mode: template
+      permissions: "0644"
+      targets:
+        windows: "${LOCALAPPDATA}/example/generated.conf"
+        darwin: "~/Library/Application Support/example/generated.conf"
+        linux: "~/.config/example/generated.conf"
+  hooks:
+    pre_install:
+      - run: "echo example pre_install"
+        interactive: false
+        timeout: 15s
+        working_dir: .
+        env:
+          DOTKIT_EXAMPLE: "1"
+        continue_on_error: false
+    post_install:
+      - run: "echo example post_install"
+    pre_uninstall:
+      - run: "echo example pre_uninstall"
+    post_uninstall:
+      - run: "echo example post_uninstall"

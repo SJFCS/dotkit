@@ -306,7 +306,7 @@ func (e *Engine) reportBackup(target, backup string) {
 	if e.Stdout == nil || backup == "" {
 		return
 	}
-	fmt.Fprintf(e.Stdout, "  已备份 %s -> %s\n", target, backup)
+	fmt.Fprintf(e.Stdout, "  Backed up %s -> %s\n", target, backup)
 }
 
 func (e *Engine) tempPath() string {

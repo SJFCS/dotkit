@@ -118,7 +118,7 @@ func TestApplySkipsSatisfiedDeployment(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("first apply failed: %s", stderr)
 	}
-	if !strings.Contains(stdout, "配置部署") {
+	if !strings.Contains(stdout, "Config deploy") {
 		t.Fatalf("first apply plan did not include deployment:\n%s", stdout)
 	}
 	link, err := os.Readlink(filepath.Join(target, "omniwm-dark"))
@@ -133,7 +133,7 @@ func TestApplySkipsSatisfiedDeployment(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("repeated apply failed: %s", stderr)
 	}
-	if !strings.Contains(stdout, "没有需要执行的操作") {
+	if !strings.Contains(stdout, "No operations to run") {
 		t.Fatalf("repeated apply did not become a no-op:\n%s", stdout)
 	}
 	if strings.Contains(stdout, "[deploy-") {
@@ -456,7 +456,7 @@ func TestEncryptDecryptClassifiesConfiguredFilesInPlace(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("repeated encrypt failed: %s", stderr)
 	}
-	if !strings.Contains(stdout, "没有需要加密的明文文件") {
+	if !strings.Contains(stdout, "No plaintext files need encryption") {
 		t.Fatalf("repeated encrypt output = %q", stdout)
 	}
 	assertFileContent(t, source, "CIPHER:\nsecret")
@@ -556,7 +556,7 @@ func TestExplicitEncryptionOnlyTransformsNamedFileAndRegistersIt(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("repeated explicit encrypt failed: %s", stderr)
 	}
-	if !strings.Contains(stdout, "已是密文，跳过") {
+	if !strings.Contains(stdout, "Already encrypted; skipping") {
 		t.Fatalf("repeated explicit encrypt output = %q", stdout)
 	}
 	assertFileContent(t, first, "CIPHER:\nfirst")
@@ -1060,7 +1060,7 @@ func TestApplyEncryptedSourceDoesNotRewriteRepository(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("second apply dry-run failed: %s", stderr)
 	}
-	if !strings.Contains(stdout, "没有需要执行的操作") {
+	if !strings.Contains(stdout, "No operations to run") {
 		t.Fatalf("second apply was not satisfied:\n%s", stdout)
 	}
 }

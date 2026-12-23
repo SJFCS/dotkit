@@ -67,14 +67,14 @@ func (p *scriptedPrompt) confirm(_ string, _ string, _ string, _ string) (bool, 
 func (p *scriptedPrompt) requiredConfirm(_ string, _ string, _ string, _ string) (bool, error) {
 	value, ok := p.next()
 	if !ok {
-		return false, fmt.Errorf("需要交互确认")
+		return false, fmt.Errorf("interaction required")
 	}
 	return parseScriptedConfirm(value), nil
 }
 
 func parseScriptedConfirm(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "y", "yes", "是", "确认", "继续", "写入":
+	case "y", "yes":
 		return true
 	default:
 		return false

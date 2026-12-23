@@ -83,24 +83,24 @@ func (a *App) commandUnapply(options unapplyOptions) error {
 		return nil
 	}
 	if !yes {
-		description := "确认后将恢复目标文件并卸载所选应用的软件包"
+		description := "This will restore target files and uninstall packages declared by the selected apps"
 		if options.skipPackages {
-			description = "确认后只恢复目标文件并保留包状态"
+			description = "This will restore target files only and keep package state"
 		}
 		if options.skipConfig {
-			description = "确认后只处理软件包，不恢复目标文件"
+			description = "This will handle packages only and skip target files"
 		}
 		confirmed, err := a.uiConfirm(
-			"执行撤销计划？",
+			"Run the unapply plan?",
 			description,
-			"执行",
-			"取消",
+			"Run",
+			"Cancel",
 		)
 		if err != nil {
 			return err
 		}
 		if !confirmed {
-			fmt.Fprintln(a.Stdout, "已取消。")
+			fmt.Fprintln(a.Stdout, "Canceled.")
 			return nil
 		}
 	}
@@ -150,7 +150,7 @@ func (a *App) commandUnapplyDashboard(
 		return err
 	}
 	dashboardOptions := tui.DashboardOptions{
-		Title:     "撤销状态",
+		Title:     "Unapply status",
 		Hosts:     plan.Hosts,
 		Preview:   options.dryRun,
 		AutoStart: options.yes,
@@ -291,12 +291,12 @@ func (a *App) buildUnapplyPlan(
 			if modified && !force {
 				return nil, fmt.Errorf("target %s was modified after deployment; pass --force to backup the current content before removing it", target)
 			}
-			description := fmt.Sprintf("恢复或移除 %s", target)
+			description := fmt.Sprintf("Restore or remove %s", target)
 			if record.Backup != "" {
-				description = fmt.Sprintf("从备份恢复 %s", target)
+				description = fmt.Sprintf("Restore %s from backup", target)
 			}
 			if force {
-				description += "（先备份当前内容）"
+				description += " (back up current content first)"
 			}
 			fileOperations[record.App] = append(fileOperations[record.App], planner.Operation{
 				ID:          planner.StableID(planner.RestoreFile, target),
@@ -386,7 +386,7 @@ func (a *App) buildUnapplyPlan(
 					ID:   planner.StableID(planner.PackageRelease, key+":"+owner),
 					Kind: planner.PackageRelease,
 					Description: fmt.Sprintf(
-						"解除软件包 %s（%s）的本机管理记录（仍被其他主机或应用引用，保留不卸载）",
+						"Release local management record for package %s (%s); still referenced by another host or app, so it will not be uninstalled",
 						entry.pkg,
 						entry.manager,
 					),
@@ -400,7 +400,7 @@ func (a *App) buildUnapplyPlan(
 			packageOperations[entry.app] = append(packageOperations[entry.app], planner.Operation{
 				ID:          planner.StableID(planner.PackageUninstall, key),
 				Kind:        planner.PackageUninstall,
-				Description: fmt.Sprintf("卸载软件包 %s（%s）", entry.pkg, entry.manager),
+				Description: fmt.Sprintf("Uninstall package %s (%s)", entry.pkg, entry.manager),
 				Host:        owner,
 				App:         entry.app,
 				Manager:     entry.manager,

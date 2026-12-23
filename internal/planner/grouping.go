@@ -47,7 +47,7 @@ func GroupOperations(operations []Operation) []Group {
 // operation.
 func OperationApp(operation Operation) string {
 	if strings.TrimSpace(operation.App) == "" {
-		return "主机级"
+		return "Host"
 	}
 	return operation.App
 }
@@ -56,17 +56,17 @@ func OperationApp(operation Operation) string {
 func OperationGroupName(operation Operation) string {
 	switch operation.Kind {
 	case PackageInstall:
-		return "软件包安装"
+		return "Package install"
 	case PackageObserve:
-		return "软件包检查"
+		return "Package check"
 	case PackageUninstall:
-		return "软件包卸载"
+		return "Package uninstall"
 	case PackageRelease:
-		return "软件包保留"
+		return "Package release"
 	case Deploy:
-		return "配置部署"
+		return "Config deploy"
 	case RestoreFile:
-		return "配置恢复"
+		return "Config restore"
 	case Hook:
 		phase := strings.TrimSpace(operation.HookPhase)
 		if phase == "" {
